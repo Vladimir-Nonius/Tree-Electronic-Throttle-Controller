@@ -1,0 +1,38 @@
+(version 1)
+# генерируется tools/rules.py — правки там
+(rule "колодка: выводные площадки — 0.5 снаружи (волна/селективная пайка, паяльник)"
+  (layer outer) (condition "A.Pad_Type == 'Through-hole' && A.Net != B.Net")
+  (constraint clearance (min 0.5mm)))
+(rule "сила: зазор 0.6 снаружи (IPC-2221B B2, 31-50 В)"
+  (layer outer) (condition "(A.hasNetclass('Power') || B.hasNetclass('Power'))") (constraint clearance (min 0.6mm)))
+(rule "сила: зазор 0.3 внутри (B1 0.1 + запас)"
+  (layer inner) (condition "(A.hasNetclass('Power') || B.hasNetclass('Power'))") (constraint clearance (min 0.3mm)))
+(rule "сила: внутри посадки U4 (площадки теснее — по посадке)"
+  (layer outer) (condition "(A.hasNetclass('Power') || B.hasNetclass('Power')) && ((A.Type != 'Zone' && A.intersectsCourtyard('U4')) || (B.Type != 'Zone' && B.intersectsCourtyard('U4')))")
+  (constraint clearance (min 0.2mm)))
+(rule "сила: внутри посадки U6 (площадки теснее — по посадке)"
+  (layer outer) (condition "(A.hasNetclass('Power') || B.hasNetclass('Power')) && ((A.Type != 'Zone' && A.intersectsCourtyard('U6')) || (B.Type != 'Zone' && B.intersectsCourtyard('U6')))")
+  (constraint clearance (min 0.2mm)))
+(rule "сила: внутри посадки U5 (площадки теснее — по посадке)"
+  (layer outer) (condition "(A.hasNetclass('Power') || B.hasNetclass('Power')) && ((A.Type != 'Zone' && A.intersectsCourtyard('U5')) || (B.Type != 'Zone' && B.intersectsCourtyard('U5')))")
+  (constraint clearance (min 0.35mm)))
+(rule "сила: внутри посадки Q1 (площадки теснее — по посадке)"
+  (layer outer) (condition "(A.hasNetclass('Power') || B.hasNetclass('Power')) && ((A.Type != 'Zone' && A.intersectsCourtyard('Q1')) || (B.Type != 'Zone' && B.intersectsCourtyard('Q1')))")
+  (constraint clearance (min 0.5mm)))
+(rule "сила: внутри посадки Q2 (площадки теснее — по посадке)"
+  (layer outer) (condition "(A.hasNetclass('Power') || B.hasNetclass('Power')) && ((A.Type != 'Zone' && A.intersectsCourtyard('Q2')) || (B.Type != 'Zone' && B.intersectsCourtyard('Q2')))")
+  (constraint clearance (min 0.5mm)))
+(rule "сила: ширина не меньше 0.4 (отводы к делителям, кельвин, датчики ключа)"
+  (condition "A.Type == 'Track' && A.hasNetclass('Power')") (constraint track_width (min 0.4mm)))
+(rule "переходы силы: 0.8/0.4"
+  (condition "A.Type == 'Via' && A.hasNetclass('Power')") (constraint via_diameter (min 0.8mm)) (constraint hole_size (min 0.4mm)))
+(rule "веер U4: зазор 0.2 по посадке (напряжения узла почти равны)"
+  (condition "(A.Type != 'Zone' && A.intersectsArea('веер U4')) || (B.Type != 'Zone' && B.intersectsArea('веер U4'))") (constraint clearance (min 0.2mm)))
+(rule "веер U4: сила шириной от 0.25 (выводы 0.25 шагом 0.5)"
+  (condition "A.Type == 'Track' && A.hasNetclass('Power') && A.intersectsArea('веер U4')") (constraint track_width (min 0.25mm)))
+(rule "веер U4: переходы силы 0.6/0.3"
+  (condition "A.Type == 'Via' && A.hasNetclass('Power') && A.intersectsArea('веер U4')") (constraint via_diameter (min 0.6mm)) (constraint hole_size (min 0.3mm)))
+(rule "отверстия без металлизации (фиксаторы колодки, крепёж): медь не ближе 0.3"
+  (condition "A.Pad_Type == 'NPTH, mechanical'") (constraint hole_clearance (min 0.3mm)))
+(rule "шелкография: высота >= 1.0mm, линия >= 0.153 (требования фабрики)"
+  (layer "?.Silkscreen") (constraint text_height (min 1.0mm)) (constraint text_thickness (min 0.153mm)))

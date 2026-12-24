@@ -1,0 +1,179 @@
+(footprint "Panasonic_F_8x10.2_Vibro"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "Panasonic F 8x10.2 mm, vibration-proof land pattern (a2.7 b4.0 c4.7 d1.3 e1.0 f1.7 h2.5)")
+	(tags "EEHZK 8x10.2 vibration")
+	(property "Reference" "C**"
+		(at 0 -5.4 0)
+		(layer "F.SilkS")
+		(uuid "95b596b7-e120-44cf-9727-827b65359e32")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "220u"
+		(at 0 5.4 0)
+		(layer "F.Fab")
+		(uuid "83aa3962-1a4a-4da9-b398-14a3ddaa59ff")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c4a567a9-9ad9-4673-9db4-be5ee42b9b24")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "67358a5d-f254-4e60-9804-16ea59ca330a")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_line
+		(start -5.3 -3)
+		(end -4.5 -3)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "666cb659-5e99-4af8-a8ef-12d544524b53")
+	)
+	(fp_line
+		(start -4.9 -3.4)
+		(end -4.9 -2.6)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "9c249443-a4d8-4d71-a4f9-91777c7a1895")
+	)
+	(fp_line
+		(start -4.26 -4.26)
+		(end 4.26 -4.26)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "a23b6518-7fff-4621-a49f-020f1b9bc988")
+	)
+	(fp_line
+		(start -4.26 4.26)
+		(end 4.26 4.26)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "4669d9aa-dffa-47a1-9060-c892387479e0")
+	)
+	(fp_rect
+		(start -5.6 -4.45)
+		(end 5.6 4.45)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "293cf339-3e35-41b5-8f6a-92981960720f")
+	)
+	(fp_rect
+		(start -4.15 -4.15)
+		(end 4.15 4.15)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "ae467c61-6cf0-4357-9e3c-a0683f5b4e33")
+	)
+	(fp_text user "${REFERENCE}"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(uuid "55541043-0c4f-41fe-a24a-c13399379ab5")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(pad "1" smd custom
+		(at -3.35 0)
+		(size 2.4 2.4)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(options
+			(clearance outline)
+			(anchor rect)
+		)
+		(primitives
+			(gr_poly
+				(pts
+					(xy 2 -1.25) (xy 1 -1.25) (xy 1 -2.35) (xy -0.3 -2.35) (xy -0.3 -1.25) (xy -2 -1.25) (xy -2 1.25)
+					(xy -0.3 1.25) (xy -0.3 2.35) (xy 1 2.35) (xy 1 1.25) (xy 2 1.25)
+				)
+				(width 0)
+				(fill yes)
+			)
+		)
+		(uuid "aa18f134-9ffa-484a-b9e3-02c6b79fdc0c")
+	)
+	(pad "2" smd custom
+		(at 3.35 0)
+		(size 2.4 2.4)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(options
+			(clearance outline)
+			(anchor rect)
+		)
+		(primitives
+			(gr_poly
+				(pts
+					(xy -2 -1.25) (xy -1 -1.25) (xy -1 -2.35) (xy 0.3 -2.35) (xy 0.3 -1.25) (xy 2 -1.25) (xy 2 1.25)
+					(xy 0.3 1.25) (xy 0.3 2.35) (xy -1 2.35) (xy -1 1.25) (xy -2 1.25)
+				)
+				(width 0)
+				(fill yes)
+			)
+		)
+		(uuid "0771c211-b633-42f3-b4bf-d2b399c2d679")
+	)
+	(embedded_fonts no)
+	(model "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/CP_Elec_8x10.step"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+)

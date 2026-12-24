@@ -1,0 +1,6 @@
+# Закреплённый тулчейн: одинаковая сборка сегодня и через год (rustup поставит сам при первой команде).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "llvm-tools"]
+targets = ["thumbv7em-none-eabihf"]
+profile = "minimal"

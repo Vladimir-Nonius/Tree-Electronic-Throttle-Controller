@@ -1,0 +1,30 @@
+[package]
+name = "bench-f411"
+version = "0.1.0"
+description = "TETC: прошивка испытательного стенда, Black Pill F411 + TA6586"
+license = "Apache-2.0"
+edition = "2024"
+
+[[bin]]
+name = "bench-f411"
+test = false
+bench = false
+
+[dependencies]
+embassy-stm32 = { version = "0.6.0", features = ["stm32f411ce", "time-driver-tim2", "memory-x", "unstable-pac"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+embassy-time = "0.5.1"
+embassy-usb = "0.6"
+embassy-futures = "0.1.2"
+embassy-sync = "0.8.0"  # 14.12 ночь: поток 1 мс — очередь строк и труба текста к писателю USB
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+heapless = "0.9"
+dbw-core = { path = "../core" }
+
+[profile.release]
+opt-level = "s"
+debug = 2
+lto = "fat"
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,12 @@
+[package]
+name = "dbw-core"
+version = "0.1.0"
+description = "TETC: логика электронной заслонки без железа, no_std"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+
+[dependencies]
+
+[profile.release]
+overflow-checks = true

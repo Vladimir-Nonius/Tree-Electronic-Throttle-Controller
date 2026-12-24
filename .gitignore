@@ -1,0 +1,10 @@
+target/
+__pycache__/
+logs/
+brk.log
+cmd.fifo
+firmware/bench/bench-f411.bin
+*.lck
+*-backups/
+*.kicad_prl
+fp-info-cache
