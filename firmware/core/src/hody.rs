@@ -406,6 +406,15 @@ impl Hody {
         self.itog.as_ref()
     }
 
+    /// С чем начинали.
+    pub fn pasport(&self) -> &Passport {
+        &self.pp0
+    }
+
+    pub fn cfg(&self) -> &NCfg {
+        &self.cfg
+    }
+
     pub fn zhurnal(&self) -> Zhurnal {
         self.reg.zhurnal()
     }

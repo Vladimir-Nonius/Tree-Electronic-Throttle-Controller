@@ -84,12 +84,13 @@ impl Voditel {
         match self {
             Voditel::Kalibrovka(c) => {
                 let drive = c.takt(z);
-                Takt { drive, cel: f32::NAN, konec: c.itog().map(|_| Ok(())) }
+                Takt { drive, cel: f32::NAN, konec: c.itog().map(|r| r.map(drop).map_err(|_| Otkaz::Kalibrovka)) }
             }
             Voditel::Hody(h) => {
                 let cel = h.ruka();
                 let drive = h.takt(r1, r2, z.vbat);
-                Takt { drive, cel, konec: h.otkaz().map(Err).or(h.itog().map(|_| Ok(()))) }
+                let nakonec = |r: &Result<_, _>| if r.is_ok() { Ok(()) } else { Err(Otkaz::Kalibrovka) };
+                Takt { drive, cel, konec: h.otkaz().map(Err).or(h.itog().map(nakonec)) }
             }
             Voditel::Reg(n, cel, k) => {
                 let cel = match cel.takt(*k, z) {

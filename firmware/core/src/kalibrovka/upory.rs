@@ -255,7 +255,7 @@ mod proverki {
 
     /// Знакомство с фазы «упор открыто» (черновая шкала, LH = 0) до признания упора или отказа; потолок — `u_frac`·13.5.
     fn stop_phase(toy: &mut StopToy, u_frac: f32) -> (Option<Result<Passport, Beda>>, &'static str, f32) {
-        let cfg = Nastroyki { u_frac, ..Nastroyki::default() };
+        let cfg = Nastroyki { u_frac, ..Nastroyki::STEND };
         let mut c = Kalibrovka::new(cfg);
         c.ph = Ph::Upory;
         c.upory.open = true;
@@ -269,12 +269,12 @@ mod proverki {
         for _ in 0..25_000 {
             let raw = (6000.0 + toy.x / 100.0 * span) as u16;
             let d = c.takt(&Zamer { tps1: raw, tps2: raw, aps1: 0, aps2: 0, vbat: 13.5, most: Most::Zdorov });
-            if c.itog().is_some() || c.phase() != "упор открыто" {
-                return (c.itog(), c.phase(), c.rep.stop_u[0]);
+            if c.itog().is_some() || c.shag() != "упор открыто" {
+                return (c.itog(), c.shag(), c.rep.stop_u[0]);
             }
             toy.run(d);
         }
-        (c.itog(), c.phase(), c.rep.stop_u[0])
+        (c.itog(), c.shag(), c.rep.stop_u[0])
     }
 
     /// Настоящий упор, до которого нужно 3.68 В: при потолке 0.3·13.5 = 4.05 В проверить «+15 %» нечем — отказ

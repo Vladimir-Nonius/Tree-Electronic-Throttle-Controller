@@ -97,6 +97,8 @@ pub struct Itog {
     /// Паспорт, с которым ехали, и новый, если запись его дала: словами.
     pub vzyal: Option<Vec<u32>>,
     pub dal: Option<Vec<u32>>,
+    /// Что велели мосту, такт за тактом.
+    pub velel: Vec<Drive>,
 }
 
 impl Itog {
@@ -111,6 +113,7 @@ impl Itog {
             otpechatok(&mut self.sled, z.fl);
             otpechatok(&mut self.sled, z.ev);
         }
+        self.velel.push(d);
         if !tak {
             self.otlichiy += 1;
             self.pervoe.get_or_insert(self.taktov);
@@ -167,6 +170,11 @@ fn chitat(f: &Path) -> Result<Zapis, String> {
         }
     }
     if z.r.is_empty() { Err("строк нет".into()) } else { Ok(z) }
+}
+
+/// Коды записи: TPS1, TPS2, APS1, APS2.
+pub fn kody(f: &Path) -> Result<Vec<[u16; 4]>, String> {
+    Ok(chitat(f)?.r.iter().map(|r| [r.z.tps1, r.z.tps2, r.z.aps1, r.z.aps2]).collect())
 }
 
 fn pasport(w: &[u32]) -> Result<Passport, String> {
@@ -267,7 +275,7 @@ fn isporchennyy(z: &Zapis, vhod: Vhod, vb: f32, mut it: Itog, mut v: Voditel) ->
 }
 
 fn kalibrovka_po_zapisi(z: &Zapis) -> Itog {
-    let mut v = Voditel::Kalibrovka(Kalibrovka::new(Nastroyki::default()));
+    let mut v = Voditel::Kalibrovka(Kalibrovka::new(Nastroyki::STEND));
     let mut it = Itog { chto: "калибровка", ..Itog::default() };
     let vb = z.p.get(1).map_or(13.2, |w| f32::from_bits(*w));
     for r in &z.r {
@@ -289,7 +297,7 @@ pub fn kalibrovki(tekst: &str, vhod: Vhod, r_nom: f32) -> Vec<Itog> {
     let mut porcha = None;
     for l in tekst.lines() {
         if l.contains("ЗНАКОМСТВО") {
-            c = Some(Kalibrovka::new(Nastroyki { r_nom, ..Nastroyki::default() }));
+            c = Some(Kalibrovka::new(Nastroyki { r_nom, ..Nastroyki::STEND }));
             porcha = Porcha::new(vhod, 55_000);
             it = Itog { chto: "калибровка", konec: "прервана".into(), ..Itog::default() };
         }

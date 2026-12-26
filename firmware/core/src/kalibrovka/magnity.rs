@@ -627,7 +627,7 @@ mod proverki {
     /// — находит период, форму и сходство половин хода.
     #[test]
     fn nahodit_podsunutyy_period() {
-        let mut c = Kalibrovka::new(Nastroyki::default());
+        let mut c = Kalibrovka::new(Nastroyki::STEND);
         let mut k = 0u32;
         for up in [true, false] {
             let mut x = COG_X0 + 0.5 * COG_BIN;
@@ -651,7 +651,7 @@ mod proverki {
             }
             let _ = c.magnity();
         }
-        let r = *c.report();
+        let r = *c.otchet();
         assert_eq!(r.cog_why, CogWhy::Ok, "{r:?}");
         assert!((c.magnity.per - 3.45).abs() < 0.02, "период {}", c.magnity.per);
         assert!(r.cog_rho > 0.9 && r.cog_ratio > 15.0, "{r:?}");
@@ -664,7 +664,7 @@ mod proverki {
     /// (не 2.7: скорость и разгон вычтены), размах как у волны.
     #[test]
     fn period_iz_petli_a_ne_ot_skorosti() {
-        let mut c = Kalibrovka::new(Nastroyki::default());
+        let mut c = Kalibrovka::new(Nastroyki::STEND);
         c.dynm = Dyn { j: 6.0e-5, d: 0.0039, dm: 0.0004, dead_ms: 4.0 };
         let dd = c.dynm.d + c.dynm.dm;
         let mut k = 0u32;
@@ -689,7 +689,7 @@ mod proverki {
             }
             let _ = c.magnity();
         }
-        let r = *c.report();
+        let r = *c.otchet();
         assert_eq!(r.cog_why, CogWhy::Ok, "{r:?}");
         assert!((c.magnity.per - 3.45).abs() < 0.03, "период {}", c.magnity.per);
         assert!((r.cog_pp[0] - 0.26).abs() < 0.07 && (r.cog_pp[1] - 0.21).abs() < 0.07, "{:?}", r.cog_pp);

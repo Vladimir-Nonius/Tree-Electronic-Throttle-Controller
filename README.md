@@ -110,11 +110,11 @@ No need to guess the motor wires: if they are the wrong way round, calibration s
 
 Calibration lasts until power-off.
 
-Build it yourself: get [rustup](https://rustup.rs) and `cargo install flip-link`, then `cd firmware/bench && cargo build --release`. Tests: `cd firmware/core && cargo test --release`.
+Build it yourself: get [rustup](https://rustup.rs) and `cargo install flip-link`, then `cd firmware/bench && ./flash.sh -n`. Tests: `cd firmware/core && cargo test --release`. Code map: [firmware](firmware) (in Russian).
 
-Or use any serial terminal: `help`, `cal`, `gas 0`, `x`. The bench answers in Russian, except for `help`.
+Or use any serial terminal: `help`, `cal`, `gas`, `x`. The bench answers in Russian, except for `help`.
 
-**A different throttle?** Sensor voltages and dividers are written into `cal_config`. The spring must close the throttle all the way: if yours rests slightly open, calibration cannot handle it yet. The bench does not measure the battery, it is told: 13.2 V (command `vbat 132`).
+**A different throttle?** Sensor voltages and dividers are written into `Nastroyki::STEND`, file `firmware/core/src/kalibrovka/mod.rs`. The spring must close the throttle all the way: if yours rests slightly open, calibration cannot handle it yet. The bench does not measure the battery, it is told: 13.2 V (command `vbat 132`).
 
 ## What it cannot do yet
 

@@ -1,18 +1,16 @@
 # Сверка калибровки ходом с платой: те же числа другим путём (numpy, двойная точность) из потока 1 мс. Плата сама себя не проверяет.
 # Запуск: kicad-py tools/sverka_hody.py [файлы.bin]   без файлов — последние «ходы калибровки»; можно дать и записи рукой.
-# Паспорт (пружина и трение) — последний «# ПАСПОРТ» журнала перед этой записью не ищем: берём последний, файлы — от него же.
-import glob, os, re, sys
+# Паспорт, пружину и трение, берём из самой записи: с ним и ехали.
+import glob, os, sys
 import numpy as np
 H = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, H); sys.dont_write_bytecode = True
 import potok
 I, W, Q0, UZ = potok.I, 14, 3, np.array([4, 30, 60, 93.0])
 
 
-def pasport():
-    t = open(H + '/brk.log', 'rb').read().decode('utf8', 'replace'); p = t[t.rindex('# ПАСПОРТ:'):]
-    a = lambda n: np.array([float(x) for x in re.search(n + r': \[([^\]]*)\]', p).group(1).split(',')])
-    g = lambda n: float(re.search(r'\b' + n + r': (-?[\d.e-]+)', p).group(1))
-    f = a('fric_open'); return a('hold_open'), np.where(f >= 0, f, g('fric')), g('lh'), (g('j'), g('d') + g('dm'), 1.0, g('dead_ms'))
+def pasport(f):
+    p = potok.pasport(f); t = np.array(p['fric_open'])
+    return np.array(p['hold_open']), np.where(t >= 0, t, p['fric']), p['lh'], (p['j'], p['d'] + p['dm'], 1.0, p['dead_ms'])
 
 
 def okno():
@@ -46,9 +44,9 @@ def main():
         F = [f for f in sorted(glob.glob(H + '/../logs/potok/*.bin'))[-30:] if (potok.read(f)[0] or (0, 0))[1] == 14]
         if not F:
             sys.exit('ходов калибровки в logs/potok нет')
-    pp = pasport(); j, c, k, q = pp[3]; b0 = np.array([j * 1e5, c * 1e3, k, q - Q0, 0, 0, 0, 0])
-    print('старое знакомство: J %.2f  c %.2f  задержка %.2f  вместе %.2f' % (j * 1e5, c * 1e3, q, (j + c * q * 1e-3) * 1e5))
     for f in F:
+        pp = pasport(f); j, c, k, q = pp[3]; b0 = np.array([j * 1e5, c * 1e3, k, q - Q0, 0, 0, 0, 0])
+        print('начинали с: J %.2f  c %.2f  задержка %.2f  вместе %.2f' % (j * 1e5, c * 1e3, q, (j + c * q * 1e-3) * 1e5))
         A = np.array(potok.read(f)[2], float); X, Y = stroki(A[:, I['th']], A[:, I['u']], pp)
         b = np.linalg.lstsq(X, Y, rcond=None)[0]; e = lambda b: np.sqrt(((Y - X @ b) ** 2).mean()); qq = Q0 + b[3]
         print('%s: J %.2f  c %.2f  задержка %.2f  вместе %.2f  трение x%.3f  пружина %s В | подача врёт: было %.3f, стало %.3f В | строк %d, тактов %d' % (

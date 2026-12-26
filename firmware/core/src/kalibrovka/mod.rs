@@ -79,22 +79,20 @@ pub struct Nastroyki {
     pub span_v: f32,
 }
 
-impl Default for Nastroyki {
+impl Nastroyki {
     /// Стенд: заслонка Keihin от KTM 690, мост TA6586, датчики через делитель 9,1к/18к, АЦП от 3,3 В (замеры 9–13.12).
-    fn default() -> Self {
-        Nastroyki {
-            r_nom: 3.5,
-            i_lim: 3.75,
-            u_extra: 1.0,
-            u_frac: 0.76,
-            kdiv: 0.664,
-            vref: 3.3,
-            tps1_closed_v: 1.35,
-            tps2_closed_v: 0.45,
-            window_v: 0.3,
-            span_v: 2.87,
-        }
-    }
+    pub const STEND: Nastroyki = Nastroyki {
+        r_nom: 3.5,
+        i_lim: 3.75,
+        u_extra: 1.0,
+        u_frac: 0.76,
+        kdiv: 0.664,
+        vref: 3.3,
+        tps1_closed_v: 1.35,
+        tps2_closed_v: 0.45,
+        window_v: 0.3,
+        span_v: 2.87,
+    };
 }
 
 /// Что именно не так.
@@ -392,7 +390,8 @@ pub struct Kalibrovka {
 }
 
 impl Kalibrovka {
-    pub fn new(cfg: Nastroyki) -> Self {
+    /// Заготовка на 27 КБ: в контроллере кладите её из `const`, прямо из флеша, иначе она проедет через стек.
+    pub const fn new(cfg: Nastroyki) -> Self {
         Kalibrovka {
             cfg,
             ph: Ph::Pokoy,
@@ -435,8 +434,8 @@ impl Kalibrovka {
         }
     }
 
-    /// Имя фазы (для журнала и картинок).
-    pub fn phase(&self) -> &'static str {
+    /// Каким шагом занята.
+    pub fn shag(&self) -> &'static str {
         match self.ph {
             Ph::Pokoy => "покой",
             Ph::Polyarnost => "полярность",
@@ -448,7 +447,7 @@ impl Kalibrovka {
             Ph::Tolchok => "толчок",
             Ph::Lyuft => "люфт",
             Ph::Otpuskanie => "отпускание",
-            Ph::Magnity => "карта когинга",
+            Ph::Magnity => "магниты",
             Ph::Gotovo => "готово",
             Ph::Otkaz => "отказ",
         }
@@ -468,8 +467,7 @@ impl Kalibrovka {
         }
     }
 
-    /// Отчёт для журнала (шум, напряжения трогания, качество подборов, люфт — почему).
-    pub fn report(&self) -> &Otchet {
+    pub fn otchet(&self) -> &Otchet {
         &self.rep
     }
 
@@ -703,7 +701,7 @@ mod proverki {
 
     #[test]
     fn peregruz_mosta_srazu_otkaz() {
-        let mut c = Kalibrovka::new(Nastroyki::default());
+        let mut c = Kalibrovka::new(Nastroyki::STEND);
         let z = Zamer { tps1: 10_000, tps2: 50_000, aps1: 0, aps2: 0, vbat: 13.5, most: Most::Peregruz };
         assert_eq!(c.takt(&z), Drive::Off);
         assert!(matches!(c.itog(), Some(Err(Beda::MotorShort))));

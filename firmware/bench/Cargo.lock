@@ -45,22 +45,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bench-f411"
-version = "0.1.0"
-dependencies = [
- "cortex-m",
- "cortex-m-rt",
- "dbw-core",
- "embassy-executor",
- "embassy-futures",
- "embassy-stm32",
- "embassy-sync",
- "embassy-time",
- "embassy-usb",
- "heapless",
-]
-
-[[package]]
 name = "bit_field"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -215,10 +199,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "dbw-core"
-version = "0.1.0"
 
 [[package]]
 name = "document-features"
@@ -950,6 +930,26 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "tetc-bench"
+version = "0.2.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-stm32",
+ "embassy-sync",
+ "embassy-time",
+ "embassy-usb",
+ "heapless",
+ "tetc-core",
+]
+
+[[package]]
+name = "tetc-core"
+version = "0.2.0"
 
 [[package]]
 name = "thread_local"

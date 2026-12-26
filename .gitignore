@@ -3,7 +3,7 @@ __pycache__/
 logs/
 brk.log
 cmd.fifo
-firmware/bench/bench-f411.bin
+firmware/bench/tetc-bench.bin
 *.lck
 *-backups/
 *.kicad_prl

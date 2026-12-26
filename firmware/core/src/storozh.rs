@@ -17,6 +17,8 @@ pub enum Otkaz {
     Kachaet,
     /// Паспорт негодный: мост не включаем вовсе.
     Pasport,
+    /// Калибровка не вышла; почему, спросить у неё.
+    Kalibrovka,
     /// Счёт дал не число.
     NeChislo,
 }
@@ -32,6 +34,7 @@ impl Otkaz {
             Otkaz::Zastryala => "Stuck",
             Otkaz::Kachaet => "Kachaet",
             Otkaz::Pasport => "Passport",
+            Otkaz::Kalibrovka => "калибровка не вышла",
             Otkaz::NeChislo => "NeChislo",
         }
     }

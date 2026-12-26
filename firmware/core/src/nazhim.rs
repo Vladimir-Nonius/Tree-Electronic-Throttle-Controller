@@ -317,6 +317,15 @@ impl Nazhim {
         self.otkaz
     }
 
+    /// Из чего собран.
+    pub fn pasport(&self) -> &Passport {
+        &self.pp
+    }
+
+    pub fn cfg(&self) -> &NCfg {
+        &self.cfg
+    }
+
     /// Где заслонка, % хода (после сверки дорожек); до первого такта не число.
     pub fn mesto(&self) -> f32 {
         self.mesto
