@@ -8,3 +8,4 @@ firmware/bench/tetc-bench.bin
 *-backups/
 *.kicad_prl
 fp-info-cache
+docs/TETC.pdf
