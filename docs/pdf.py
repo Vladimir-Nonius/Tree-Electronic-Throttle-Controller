@@ -13,6 +13,8 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 # Главы по порядку: якорь, файл, о чём.
 GLAVY = [
     ('arhitektura', 'arhitektura.ru.md', 'из чего состоит прошивка и куда вставлять новое'),
+    ('glossary', 'glossary.ru.md', 'слова, которыми пишут документы и код'),
+    ('variables', 'variables.ru.md', 'все имена и числа: единственный источник'),
     ('regulator', 'regulator.ru.md', 'как заслонка повторяет руку'),
     ('calibration', 'calibration.ru.md', 'как блок сам узнаёт заслонку'),
     ('pravila', '../PRAVILA.md', 'как здесь работают, чтобы не вырос хламовник'),

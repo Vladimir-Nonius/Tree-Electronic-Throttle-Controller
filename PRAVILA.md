@@ -27,6 +27,6 @@
 ## Новое
 15. **У всего нового есть одно место.** Какое, говорит [архитектура](docs/arhitektura.ru.md). Там же девять шагов от хотелки до `main`.
 16. **Пишет один, ломает другой, решаем мы.** Отчёт агента не доказательство: каждую строку читаем, каждое число проверяем сами.
-17. **Одно слово, одна вещь.** Слова берём из [словаря](docs/arhitektura.ru.md#словарь).
+17. **Одно слово, одна вещь.** Слова берём из [словаря](docs/glossary.ru.md), имена и числа из [реестра переменных](docs/variables.ru.md).
 
 *House rules, in short: one home, no copies; new code removes what it replaces in the same commit; one change, one reason, one commit; `./proverit.sh` before every commit; `main` is what has run on the real bench; every new piece has one place in the architecture; one agent writes, another breaks, people decide.*
