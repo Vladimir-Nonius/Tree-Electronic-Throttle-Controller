@@ -12,6 +12,7 @@ import base64, html, json, os, re, shutil, socket, subprocess, sys, tempfile, ti
 TUT = os.path.dirname(os.path.abspath(__file__))
 # Главы по порядку: якорь, файл, о чём.
 GLAVY = [
+    ('plan', 'plan.ru.md', 'что сделано и что дальше'),
     ('arhitektura', 'arhitektura.ru.md', 'из чего состоит прошивка и куда вставлять новое'),
     ('glossary', 'glossary.ru.md', 'слова, которыми пишут документы и код'),
     ('variables', 'variables.ru.md', 'все имена и числа: единственный источник'),
