@@ -3,10 +3,14 @@
 //! Модели заслонки тут нет: коды датчиков и ручки записаны, задержки моста уже внутри них. Те же входы обязаны дать те же
 //! вольты бит в бит. Разошлось хоть на такт, значит, поведение изменилось.
 #![allow(dead_code)]
-use dbw_core::hody::Hody;
-use dbw_core::nazhim::{NCfg, Nazhim};
-use dbw_core::zaslonka::{CalIn, Calib2, Config2, Diag, Drive, Dyn, Map, Passport};
 use std::path::Path;
+use tetc_core::hody::{Beda, Hody};
+use tetc_core::kalibrovka::{Kalibrovka, Nastroyki};
+use tetc_core::nazhim::{NCfg, Nazhim};
+use tetc_core::pasport::{Passport, SLOV};
+use tetc_core::voditel::{Cel, Voditel};
+use tetc_core::zapis::{P_SLOV, Zhurnal, rezhim};
+use tetc_core::{Drive, Most, Zamer};
 
 /// Что сделать со входами записи: ничего или испортить по-своему (число задаёт, что, где и надолго ли). Сверять с платой тогда не
 /// с чем, зато отпечаток двух версий кода обязан совпасть и в отказах.
@@ -27,7 +31,13 @@ struct Porcha {
 impl Porcha {
     fn new(v: Vhod, dlina_zapisi: usize) -> Option<Self> {
         let Vhod::Portit(n) = v else { return None };
-        let mut p = Porcha { vid: n % 10, s: 0, dlina: 0, rng: 0x9e37_79b9_7f4a_7c15 ^ (n + 1).wrapping_mul(0x2545_f491_4f6c_dd1d), zam: None };
+        let mut p = Porcha {
+            vid: n % 10,
+            s: 0,
+            dlina: 0,
+            rng: 0x9e37_79b9_7f4a_7c15 ^ (n + 1).wrapping_mul(0x2545_f491_4f6c_dd1d),
+            zam: None,
+        };
         let (a, b) = (p.sluch(), p.sluch());
         p.s = 200 + (a * (dlina_zapisi.saturating_sub(400)) as f32) as usize;
         p.dlina = if n % 3 == 0 { usize::MAX / 2 } else { 1 + (b * 120.0) as usize };
@@ -53,7 +63,7 @@ impl Porcha {
             self.zam = None;
             return;
         }
-        let volna = if (k / 20) % 2 == 0 { 1.0 } else { -1.0 };
+        let volna = if (k / 20).is_multiple_of(2) { 1.0 } else { -1.0 };
         match self.vid {
             1 => *a = 0.0,
             2 => *b = 65_535.0,
@@ -84,182 +94,202 @@ pub struct Itog {
     pub pervoe: Option<usize>,
     pub sled: u64,
     pub konec: String,
-    /// Паспорт, с которым ехали, и новый, если запись его дала.
+    /// Паспорт, с которым ехали, и новый, если запись его дала: словами.
     pub vzyal: Option<Vec<u32>>,
     pub dal: Option<Vec<u32>>,
 }
 
 impl Itog {
-    fn takt(&mut self, k: usize, tak: bool) {
-        self.taktov += 1;
+    fn takt(&mut self, d: Drive, zh: Option<(f32, Zhurnal)>, tak: bool) {
+        if let Some((mesto, z)) = zh {
+            let w = [z.put, z.put_q, z.v, mesto, z.vidit, z.om, z.u_ff, z.u_fb, z.u_q, z.u_mag, z.s, z.m];
+            w.iter().for_each(|x| otpechatok(&mut self.sled, x.to_bits()));
+        }
+        otpechatok(&mut self.sled, d.u().to_bits());
+        otpechatok(&mut self.sled, u32::from(d == Drive::Off));
+        if let Some((_, z)) = zh {
+            otpechatok(&mut self.sled, z.fl);
+            otpechatok(&mut self.sled, z.ev);
+        }
         if !tak {
             self.otlichiy += 1;
-            self.pervoe.get_or_insert(k);
+            self.pervoe.get_or_insert(self.taktov);
         }
+        self.taktov += 1;
     }
 }
 
-/// Паспорт числами по порядку полей: так его пишет плата в кадр P, так же он идёт в тексте.
-pub fn slova(p: &Passport) -> Vec<u32> {
-    let m = &p.map;
-    let mut v: Vec<f32> = vec![m.r1_closed, m.r1_open, m.r2_closed, m.r2_open, m.lh];
-    v.extend(m.hold_open);
-    v.push(m.fric);
-    v.extend(p.fric_open);
-    v.extend([p.dynm.j, p.dynm.d, p.dynm.dm, p.dynm.dead_ms, p.lash_pct]);
-    let mut w: Vec<u32> = v.iter().map(|x| x.to_bits()).collect();
-    w.extend([p.ret_off_ms, p.ret_brake_ms]);
-    w.extend([p.ret_from_pct, p.ret_overshoot_pct, p.stop_u[0], p.stop_u[1], p.spring_margin, p.r_nom, p.vbat_cal].map(f32::to_bits));
-    w.push(p.warn.into());
-    w.push(p.cog_per.to_bits());
-    w.extend(p.cog_c.map(f32::to_bits));
-    w.extend(p.cog_f.map(f32::to_bits));
-    w.push(p.coast_ms.to_bits());
-    w
-}
-
-const SLOV: usize = 137;
-
-fn iz_slov(w: &[u32]) -> Passport {
-    let f = |i: usize| f32::from_bits(w[i]);
-    let a41 = |i: usize| core::array::from_fn(|k| f(i + k));
-    let a16 = |i: usize| core::array::from_fn(|k| f(i + k));
-    Passport {
-        map: Map { r1_closed: f(0), r1_open: f(1), r2_closed: f(2), r2_open: f(3), lh: f(4), hold_open: a41(5), fric: f(46) },
-        fric_open: a41(47),
-        dynm: Dyn { j: f(88), d: f(89), dm: f(90), dead_ms: f(91) },
-        lash_pct: f(92),
-        ret_off_ms: w[93],
-        ret_brake_ms: w[94],
-        ret_from_pct: f(95),
-        ret_overshoot_pct: f(96),
-        stop_u: [f(97), f(98)],
-        spring_margin: f(99),
-        r_nom: f(100),
-        vbat_cal: f(101),
-        warn: w[102] as u16,
-        cog_per: f(103),
-        cog_c: a16(104),
-        cog_f: a16(120),
-        coast_ms: f(136),
-    }
-}
-
-/// Запись прогона: `.bin` от broker.py. Кадры: H (режим), P (из чего собран регулятор), R (такт), E (конец).
-struct Zapis {
-    rezhim: u8,
-    p: Vec<u32>,
-    r: Vec<Takt>,
-}
-
-/// Строка записи: код ручки, коды датчиков; цель и вольты; журнал (точка, путь, скорость, место, ошибка, вольты по частям, m, флаги).
+/// Строка записи, как её прислала плата: числа битами.
 struct Takt {
-    aps: u32,
-    r1: u32,
-    r2: u32,
-    t: u32,
+    z: Zamer,
+    cel: u32,
     u: u32,
-    ostalnoe: [u32; 13],
+    /// Журнал и место: put, put_q, v, место, vidit, om, u_ff, u_fb, u_q, u_mag, s, m, fl, ev.
+    zh: [u32; 14],
+}
+
+/// Запись прогона: `.bin` от broker.py.
+struct Zapis {
+    versiya: u8,
+    rezhim: u8,
+    /// Из чего собран регулятор: до первой строки. Что нашла калибровка: после последней.
+    p: Vec<u32>,
+    p_konec: Vec<u32>,
+    r: Vec<Takt>,
 }
 
 fn chitat(f: &Path) -> Result<Zapis, String> {
     let d = std::fs::read(f).map_err(|e| e.to_string())?;
     let u = |p: &[u8], i: usize| u32::from_le_bytes(p[i..i + 4].try_into().unwrap());
-    let (mut z, mut i, mut nn) = (Zapis { rezhim: 255, p: vec![], r: vec![] }, 0, 0);
+    let h = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
+    let (mut z, mut i) = (Zapis { versiya: 0, rezhim: 255, p: vec![], p_konec: vec![], r: vec![] }, 0);
     while i + 2 <= d.len() {
-        let n = u16::from_le_bytes([d[i], d[i + 1]]) as usize;
+        let n = usize::from(h(&d, i));
         let Some(p) = d.get(i + 2..i + 2 + n) else { break };
         i += 2 + n;
         match p.first() {
-            Some(b'H') => z.rezhim = p[2],
-            Some(b'P') => z.p.extend(p[3..].chunks(4).map(|c| u(c, 0))),
+            Some(b'H') => (z.versiya, z.rezhim) = (p[1], p[2]),
+            Some(b'P') => if z.r.is_empty() { &mut z.p } else { &mut z.p_konec }.extend(p[3..].chunks(4).map(|c| u(c, 0))),
             Some(b'R') if n == 97 => {
-                if u(p, 1) != nn {
-                    return Err(format!("потеряна строка {nn}: повторить нельзя"));
+                if u(p, 1) as usize != z.r.len() {
+                    return Err(format!("потеряна строка {}: повторить нельзя", z.r.len()));
                 }
-                nn += 1;
-                // f32 после трёх кодов: t, to, r, x, v, th, th2, ta, om, u, uff, ufb, fin, cog, sfr, m; потом fl, ev
+                // t, to, r, x, v, th, th2, ta, om, u, uff, ufb, fin, cog, sfr, m, fl, ev
                 let g = |k: usize| u(p, 25 + 4 * k);
-                let ostalnoe = [g(1), g(2), g(4), g(5), g(7), g(8), g(10), g(11), g(12), g(13), g(14), g(15), g(16)];
-                z.r.push(Takt { aps: u(p, 13), r1: u(p, 17), r2: u(p, 21), t: g(0), u: g(9), ostalnoe });
+                let (aps1, mut aps2) = (u(p, 13) as u16, h(p, 11));
+                if z.versiya == 2 && aps2 == 1000 {
+                    aps2 = 2 * aps1; // до вечера 23.12 тут стояла частота ШИМ, а вторую дорожку ручки не писали: она вдвое выше
+                }
+                let zamer = Zamer { tps1: u(p, 17) as u16, tps2: u(p, 21) as u16, aps1, aps2, vbat: 0.0, most: Most::Zdorov };
+                z.r.push(Takt { z: zamer, cel: g(0), u: g(9), zh: [1, 2, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17].map(g) });
             }
             _ => {}
         }
     }
-    if z.p.len() < 2 + SLOV + 3 { Err("нет кадра P: повторить нельзя".into()) } else { Ok(z) }
+    if z.r.is_empty() { Err("строк нет".into()) } else { Ok(z) }
 }
 
-enum Reg {
-    N(Box<Nazhim>),
-    H(Box<Hody>),
+fn pasport(w: &[u32]) -> Result<Passport, String> {
+    let w = w.get(2..2 + SLOV).ok_or("нет кадра P: повторить нельзя")?;
+    Ok(Passport::iz_slov(w.try_into().unwrap()))
 }
 
-/// Прогон (газ, ступеньки, ходы калибровки) по записи.
+/// Прогон по записи: рука, ступеньки, ходы, а в новых записях и медленная калибровка.
 pub fn progon(f: &Path, vhod: Vhod, podmena: fn(&mut NCfg)) -> Result<Itog, String> {
     let z = chitat(f)?;
+    if z.rezhim == rezhim::KALIBROVKA {
+        return Ok(kalibrovka_po_zapisi(&z));
+    }
+    let pp = pasport(&z.p)?;
     let vb = f32::from_bits(z.p[1]);
-    let w = &z.p[2..2 + SLOV];
-    let pp = iz_slov(w);
-    // за паспортом едут настройки: кто рулит (слово), предел тока, доля мотора
-    let mut nc = NCfg { n_ms: 12, eta: f32::from_bits(z.p[2 + SLOV + 2]), ..NCfg::default() };
+    let mut nc = match z.versiya {
+        2 => NCfg { eta: f32::from_bits(z.p[2 + SLOV + 2]), ..NCfg::default() },
+        _ => NCfg::iz_slov(z.p.get(2 + SLOV..P_SLOV).ok_or("короткий кадр P")?.try_into().unwrap()),
+    };
     podmena(&mut nc);
-    let (chto, mut reg) = match z.rezhim {
-        14 => ("ходы", Reg::H(Box::new(Hody::new(pp, nc)))),
-        11 => ("рука", Reg::N(Box::new(Nazhim::new(pp, nc)))),
-        12 | 13 => ("ступеньки", Reg::N(Box::new(Nazhim::new(pp, nc)))),
+    let cel = |k: usize| f32::from_bits(z.r.get(k).map_or(0, |r| r.cel));
+    let (chto, mut v) = match z.rezhim {
+        rezhim::HODY => ("ходы", Voditel::Hody(Hody::new(pp, nc))),
+        rezhim::RUKA | rezhim::ZAPIS => ("рука", Voditel::reg(pp, nc, Cel::Ruchka)),
+        rezhim::STUPENKI => ("ступеньки", Voditel::reg(pp, nc, Cel::Stupenki(cel(0), cel(3000)))),
+        rezhim::PLAVNO => ("ступеньки", Voditel::reg(pp, nc, Cel::Plavno(cel(0), cel(4000)))),
         r => return Err(format!("режим {r}: этим кодом не рулили")),
     };
-    let mut it = Itog { chto, vzyal: Some(w.to_vec()), ..Itog::default() };
-    let mut porcha = Porcha::new(vhod, z.r.len());
-    for (k, r) in z.r.iter().enumerate() {
-        let (mut a, mut b, mut t, mut vb) = (r.r1 as f32, r.r2 as f32, f32::from_bits(r.t), vb);
-        if let Some(p) = porcha.as_mut() {
-            p.takt(k, &mut a, &mut b, &mut t, &mut vb);
-        }
-        let (d, j, th) = match &mut reg {
-            Reg::N(v) => (v.step(t, a, b, vb), v.journal(), v.seen()),
-            Reg::H(v) => {
-                t = v.ruka();
-                (v.step(a, b, vb), v.journal(), v.seen())
-            }
-        };
-        let u = if let Drive::Volts(u) = d { u } else { 0.0 };
-        let o = [j.to, j.r_ref, j.v_ref, th, j.theta_avg, j.omega, j.u_ff, j.u_fb, j.fin, j.cog, j.sfr, j.m].map(f32::to_bits);
-        let zhurnal = o == r.ostalnoe[..12] && j.fl == r.ostalnoe[12];
-        for w in o.into_iter().chain([u.to_bits(), if d == Drive::Off { 1 } else { 0 }, j.fl, j.ev]) {
-            otpechatok(&mut it.sled, w);
-        }
-        it.takt(k, u.to_bits() == r.u && zhurnal && (t.to_bits() == r.t || t.is_nan()));
+    let mut it = Itog { chto, vzyal: Some(pp.v_slova().to_vec()), ..Itog::default() };
+    if vhod != Vhod::KakBylo {
+        return Ok(isporchennyy(&z, vhod, vb, it, v));
     }
-    it.konec = match &reg {
-        Reg::N(v) => v.fault().map_or("ехал".into(), |f| format!("отказ {}", f.name())),
-        Reg::H(v) => match v.itog() {
-            Some(Ok((p, o))) => {
-                it.dal = Some(slova(p));
-                format!("J {:.2}e-5, задержка {:.2} мс", o.itog.j * 1e5, o.itog.q_ms)
-            }
-            Some(Err(b)) => format!("не вышло: {b:?}"),
-            None => "прервано".into(),
-        },
-    };
+    for r in &z.r {
+        let t = v.takt(&Zamer { vbat: vb, ..r.z });
+        let zh = v.zhurnal();
+        let nash = [zh.put, zh.put_q, zh.v, v.mesto(), zh.vidit, zh.om, zh.u_ff, zh.u_fb, zh.u_q, zh.u_mag, zh.s, zh.m]
+            .map(f32::to_bits);
+        let cel_ta = t.cel.to_bits() == r.cel || t.cel.is_nan() && f32::from_bits(r.cel).is_nan();
+        it.takt(
+            t.drive,
+            Some((v.mesto(), zh)),
+            cel_ta && t.drive.u().to_bits() == r.u && nash == r.zh[..12] && zh.fl == r.zh[12] && zh.ev == r.zh[13],
+        );
+    }
+    zakonchit(&mut it, &v);
+    sverit_konec(&mut it, &z.p_konec);
     Ok(it)
 }
 
-/// Настройки калибровки этого стенда.
-pub const R_NOM: f32 = 3.5;
-fn nastroyki() -> Config2 {
-    Config2 { r_nom: R_NOM, i_lim: 3.75, u_frac: 0.76, u_extra: 1.0, kdiv: 0.664, vref: 3.3, tps1_closed_v: 1.35, tps2_closed_v: 0.45, window_v: 0.3, span_v: 2.87, ..Config2::default() }
+fn zakonchit(it: &mut Itog, v: &Voditel) {
+    it.konec = match v {
+        Voditel::Kalibrovka(c) => match c.itog() {
+            Some(Ok(p)) => {
+                it.dal = Some(p.v_slova().to_vec());
+                "паспорт есть".into()
+            }
+            Some(Err(b)) => format!("отказ {b:?}"),
+            None => "прервана".into(),
+        },
+        Voditel::Hody(h) => match h.itog() {
+            Some(Ok((p, o))) => {
+                it.dal = Some(p.v_slova().to_vec());
+                format!("J {:.2}e-5, задержка {:.2} мс", o.itog.j * 1e5, o.itog.q_ms)
+            }
+            Some(Err(Beda::Otkaz(o))) => format!("не вышло: Otkaz({})", o.name()),
+            Some(Err(b)) => format!("не вышло: {b:?}"),
+            None => "прервано".into(),
+        },
+        Voditel::Reg(n, ..) => n.otkaz().map_or("ехал".into(), |f| format!("отказ {}", f.name())),
+    };
 }
 
-/// Медленные калибровки из текста платы (brk.log): строки `c,мс,код1,код2,милливольты`, в конце паспорт.
+/// Плата прислала найденный паспорт: он обязан быть тем же.
+fn sverit_konec(it: &mut Itog, p: &[u32]) {
+    if let Some(w) = p.get(2..2 + SLOV)
+        && it.dal.as_deref() != Some(w)
+    {
+        it.otlichiy += 1;
+        it.konec += ", ПАСПОРТ ДРУГОЙ";
+    }
+}
+
+/// Порченые входы: прямо в регулятор, как их можно испортить только на бумаге (рука «не число», борт 0,05 В).
+fn isporchennyy(z: &Zapis, vhod: Vhod, vb: f32, mut it: Itog, mut v: Voditel) -> Itog {
+    let mut porcha = Porcha::new(vhod, z.r.len()).unwrap();
+    for (k, r) in z.r.iter().enumerate() {
+        let (mut a, mut b, mut t, mut vb) = (f32::from(r.z.tps1), f32::from(r.z.tps2), f32::from_bits(r.cel), vb);
+        porcha.takt(k, &mut a, &mut b, &mut t, &mut vb);
+        let d = match &mut v {
+            Voditel::Reg(n, ..) => Nazhim::takt(n, t, a, b, vb),
+            Voditel::Hody(h) => h.takt(a, b, vb),
+            Voditel::Kalibrovka(_) => unreachable!(),
+        };
+        it.takt(d, Some((v.mesto(), v.zhurnal())), true);
+    }
+    zakonchit(&mut it, &v);
+    it
+}
+
+fn kalibrovka_po_zapisi(z: &Zapis) -> Itog {
+    let mut v = Voditel::Kalibrovka(Kalibrovka::new(Nastroyki::default()));
+    let mut it = Itog { chto: "калибровка", ..Itog::default() };
+    let vb = z.p.get(1).map_or(13.2, |w| f32::from_bits(*w));
+    for r in &z.r {
+        let t = v.takt(&Zamer { vbat: vb, ..r.z });
+        it.takt(t.drive, None, t.drive.u().to_bits() == r.u);
+    }
+    zakonchit(&mut it, &v);
+    sverit_konec(&mut it, &z.p_konec);
+    it
+}
+
+pub const R_NOM: f32 = 3.5;
+
+/// Медленные калибровки до v0.2 плата писала текстом (brk.log): строки `c,мс,код1,код2,милливольты`, в конце паспорт.
 pub fn kalibrovki(tekst: &str, vhod: Vhod, r_nom: f32) -> Vec<Itog> {
     let mut vse = vec![];
-    let mut c: Option<Calib2> = None;
+    let mut c: Option<Kalibrovka> = None;
     let mut it = Itog::default();
     let mut porcha = None;
     for l in tekst.lines() {
         if l.contains("ЗНАКОМСТВО") {
-            c = Some(Calib2::new(Config2 { r_nom, ..nastroyki() }));
+            c = Some(Kalibrovka::new(Nastroyki { r_nom, ..Nastroyki::default() }));
             porcha = Porcha::new(vhod, 55_000);
             it = Itog { chto: "калибровка", konec: "прервана".into(), ..Itog::default() };
         }
@@ -268,19 +298,15 @@ pub fn kalibrovki(tekst: &str, vhod: Vhod, r_nom: f32) -> Vec<Itog> {
             let v: Vec<i64> = s.split(',').filter_map(|x| x.parse().ok()).collect();
             let &[_, r1, r2, mv] = &v[..] else { continue };
             let (mut a, mut b, mut t, mut vb) = (r1 as f32, r2 as f32, 0.0, 13.2);
-            let k = it.taktov;
             if let Some(p) = porcha.as_mut() {
-                p.takt(k, &mut a, &mut b, &mut t, &mut vb);
+                p.takt(it.taktov, &mut a, &mut b, &mut t, &mut vb);
             }
-            let d = cal.tick(&CalIn { raw1: a as u16, raw2: b as u16, vbat: vb, diag: Diag::Ok });
-            let u = if let Drive::Volts(u) = d { u } else { 0.0 };
-            otpechatok(&mut it.sled, u.to_bits());
-            otpechatok(&mut it.sled, if d == Drive::Off { 1 } else { 0 });
-            it.takt(k, i64::from((u * 1000.0) as i32) == mv);
+            let d = cal.takt(&Zamer { tps1: a as u16, tps2: b as u16, aps1: 0, aps2: 0, vbat: vb, most: Most::Zdorov });
+            it.takt(d, None, i64::from((d.u() * 1000.0) as i32) == mv);
         } else if let Some(s) = l.strip_prefix("# ПАСПОРТ: ") {
             let plata: Vec<f64> = s.split([' ', ',', '{', '}', '[', ']', ':']).filter_map(|x| x.parse().ok()).collect();
-            it.dal = match cal.result() {
-                Some(Ok(p)) => Some(slova(&p)),
+            it.dal = match cal.itog() {
+                Some(Ok(p)) => Some(p.v_slova().to_vec()),
                 _ => None,
             };
             // в тексте кратчайшая запись, из которой f32 восстанавливается точно; целые стоят в словах 93, 94 и 102
@@ -291,7 +317,7 @@ pub fn kalibrovki(tekst: &str, vhod: Vhod, r_nom: f32) -> Vec<Itog> {
                     93 | 94 | 102 => f64::from(w) == x,
                     _ => f32::from_bits(w) == x as f32 || (x.is_nan() && f32::from_bits(w).is_nan()),
                 });
-            it.konec = match cal.result() {
+            it.konec = match cal.itog() {
                 _ if tak => "паспорт тот же".into(),
                 Some(Err(f)) => format!("отказ {f:?}"),
                 r => format!("ПАСПОРТ ДРУГОЙ ({})", if r.is_some() { "числа" } else { "не кончила" }),
@@ -300,7 +326,7 @@ pub fn kalibrovki(tekst: &str, vhod: Vhod, r_nom: f32) -> Vec<Itog> {
                 it.otlichiy += 1;
             }
         } else if l.starts_with("# ОТКАЗ") {
-            it.konec = format!("отказ платы {}, наш {:?}", &l["# ОТКАЗ: ".len()..], cal.result().map(|r| r.err()));
+            it.konec = format!("отказ платы {}, наш {:?}", &l["# ОТКАЗ: ".len()..], cal.itog().map(|r| r.err()));
         } else if l.starts_with("# конец знакомства") {
             vse.push(std::mem::take(&mut it));
             c = None;

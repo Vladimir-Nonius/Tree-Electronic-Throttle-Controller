@@ -1,9 +1,10 @@
-//! Общее для проверок: живой паспорт стола и расчётная заслонка. Модель простая и в трении не судья — только «не сломать».
+//! Груша: игрушечная заслонка, чтобы бить по ней отказами. В трении неправдива, поэтому поведение по ней не настраиваем и о
+//! точности не спрашиваем: только «мост выключился когда надо» и «не раскачал то, что стоит». Паспорт живой.
 #![allow(dead_code, clippy::excessive_precision)]
 
-use dbw_core::zaslonka::*;
+use tetc_core::pasport::{Dyn, Passport};
 
-/// Паспорт стола, запись 16.12 00:15.
+/// Паспорт со стенда, запись 16.12 00:15.
 #[rustfmt::skip]
 pub fn pasport() -> Passport {
     let mut p = Passport::blank();
@@ -26,8 +27,8 @@ pub fn pasport() -> Passport {
     p
 }
 
-/// Заслонка: трение хода и залипание, пружина и магниты паспорта, мёртвое время.
-pub struct Zasl {
+/// Трение хода и залипание, пружина и магниты паспорта, задержка.
+pub struct Grusha {
     pub x: f32,
     pub v: f32,
     pub q: [f32; 16],
@@ -39,16 +40,31 @@ pub struct Zasl {
     pub k: f32,
     pub sila: f32,
     pub klin: bool,
-    /// Инерция, В·с²/%; ЭДС с вязкостью, В·с/%; мёртвое время, мс; поправка пружины против паспорта, В.
+    /// Инерция, В·с²/%; ЭДС с вязкостью, В·с/%; задержка, мс; поправка пружины против паспорта, В.
     pub j: f32,
     pub c: f32,
     pub dead: f32,
     pub dh: f32,
 }
 
-impl Zasl {
+impl Grusha {
     pub fn new(x: f32) -> Self {
-        Zasl { x, v: 0.0, q: [0.0; 16], i: 0, s: 4711, f: 0.82, fs: 1.08, k: 1.0, sila: 0.0, klin: false, j: 5.8e-5, c: 0.0049, dead: 2.8, dh: 0.0 }
+        Grusha {
+            x,
+            v: 0.0,
+            q: [0.0; 16],
+            i: 0,
+            s: 4711,
+            f: 0.82,
+            fs: 1.08,
+            k: 1.0,
+            sila: 0.0,
+            klin: false,
+            j: 5.8e-5,
+            c: 0.0049,
+            dead: 2.8,
+            dh: 0.0,
+        }
     }
 
     pub fn shum(&mut self) -> f32 {
@@ -73,7 +89,7 @@ impl Zasl {
         for n in 0..20 {
             let z = (dead - n as f32 * 0.05).max(0.0).ceil() as usize;
             let ue = self.q[(self.i + 16 - z) % 16];
-            let dr = ue - p.hold(self.x) - self.dh - p.cog(self.x).0 - c * self.v + self.sila;
+            let dr = ue - p.hold(self.x) - self.dh - p.cog(self.x) - c * self.v + self.sila;
             if self.v.abs() < 0.4 && (dr.abs() <= fs || (self.x <= 0.0 && dr < fs)) {
                 self.v = 0.0;
                 continue;

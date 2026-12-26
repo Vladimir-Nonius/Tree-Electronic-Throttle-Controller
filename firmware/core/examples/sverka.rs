@@ -19,7 +19,11 @@ fn main() {
     }
     if fs.is_empty() {
         let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/live-2026-12-24");
-        fs = std::fs::read_dir(d).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "bin" || e == "txt")).collect();
+        fs = std::fs::read_dir(d)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|f| f.extension().is_some_and(|e| e == "bin" || e == "txt"))
+            .collect();
         fs.sort();
     }
     // записи независимы: по одной на ядро процессора
@@ -65,7 +69,16 @@ fn odna(f: &std::path::Path, portit: u64) -> (String, usize, usize, usize) {
                         let _ = writeln!(o.0, "{imya:28} {:10} порча {n:3}  {}  {:016x}", i.chto, i.konec, i.sled);
                         continue;
                     }
-                    let _ = writeln!(o.0, "{imya:28} {:10} тактов {:6}, не как у платы {:6}{}  {}  {:016x}", i.chto, i.taktov, i.otlichiy, i.pervoe.map_or(String::new(), |k| format!(" (первый {k})")), i.konec, i.sled);
+                    let _ = writeln!(
+                        o.0,
+                        "{imya:28} {:10} тактов {:6}, не как у платы {:6}{}  {}  {:016x}",
+                        i.chto,
+                        i.taktov,
+                        i.otlichiy,
+                        i.pervoe.map_or(String::new(), |k| format!(" (первый {k})")),
+                        i.konec,
+                        i.sled
+                    );
                     (o.1, o.2, o.3) = (o.1 + 1, o.2 + i.taktov, o.3 + usize::from(i.otlichiy > 0));
                 }
             }
