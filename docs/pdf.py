@@ -17,7 +17,8 @@ GLAVY = [
     ('variables', 'variables.ru.md', 'все имена и числа: единственный источник'),
     ('regulator', 'regulator.ru.md', 'как заслонка повторяет руку'),
     ('calibration', 'calibration.ru.md', 'как блок сам узнаёт заслонку'),
-    ('pravila', '../PRAVILA.md', 'как здесь работают, чтобы не вырос хламовник'),
+    ('decisions', 'decisions.ru.md', 'проблема, варианты, решение, проверка'),
+    ('pravila', '../PRAVILA.md', 'порядок внесения изменений в проект'),
 ]
 
 STIL = """
