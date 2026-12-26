@@ -2,7 +2,7 @@
 # coding: utf-8
 """Книжка для человека: бумаги проекта одним PDF. Правим только .md, PDF печатается отсюда.
 
-    python3 -I docs/pdf.py [куда.pdf]
+    python3 -I docs/pdf.py [куда.pdf [бумага.md …]]      без имён бумаг: вся книжка
 
 Печатает Firefox без окна, со своим временным профилем; в сеть он при этом не ходит. Понимает ровно ту разметку, что есть в бумагах:
 заголовки, абзацы, списки, таблицы, код, картинки, ссылки. Встретит незнакомое, скажет, где.
@@ -55,11 +55,12 @@ for (const glava of [...document.querySelectorAll('section')]) {
   let t = novyy();
   for (let blok of [...glava.children]) {
     t.append(blok);
-    while (!vlez(t) && t.children.length > 1) {
+    while (!vlez(t)) {
+      const odin = t.children.length === 1;
       blok.remove();
       const est = t.clientHeight - [...t.children].reduce((n, e) => Math.max(n, e.offsetTop + e.offsetHeight - t.offsetTop), 0);
       const stroki = b => b.tagName === 'TABLE' ? b.tBodies[0] : /^[UO]L$/.test(b.tagName) ? b : null;
-      if (stroki(blok) && stroki(blok).children.length > 5 && est > 0.3 * t.clientHeight) {
+      if (stroki(blok) && stroki(blok).children.length > (odin ? 3 : 5) && (odin || est > 0.3 * t.clientHeight)) {
         const dalshe = blok.cloneNode(true), n = stroki(blok).children.length;
         stroki(dalshe).replaceChildren();
         t.append(blok);
@@ -69,13 +70,13 @@ for (const glava of [...document.querySelectorAll('section')]) {
         stroki(blok).append(...stroki(dalshe).children);
         blok.remove();
       }
+      if (odin) return 'не влезает на лист: ' + blok.textContent.slice(0, 60);
       const s_soboy = [blok];
       while (zagolovok(t.lastElementChild) || (zagolovok(t.lastElementChild?.previousElementSibling) && t.lastElementChild.offsetHeight < 70 && t.children.length > 2))
         s_soboy.unshift(t.lastElementChild), t.lastElementChild.remove();
       t = novyy();
       t.append(...s_soboy);
     }
-    if (!vlez(t)) return 'не влезает на лист: ' + blok.textContent.slice(0, 60);
   }
   document.querySelector(`[data-glava="${glava.id}"]`).textContent = [...document.querySelectorAll('.telo')].find(x => x.querySelector(`#${glava.dataset.yakor}`)).dataset.nomer;
   glava.remove();
@@ -176,7 +177,7 @@ def knizhka():
     soderzhanie = ''.join(
         f'<tr><td><b><a href="#{y}">{html.escape(open(os.path.join(TUT, f), encoding="utf-8").readline()[2:].strip())}</a></b></td><td>{o}</td><td data-glava="g-{y}"></td></tr>'
         for y, f, o in GLAVY)
-    telo = [f'<div class="list"><div class="oblozhka"><h1>TETC</h1><p>Как устроен электронный газ</p><table><tbody>{soderzhanie}</tbody></table>'
+    telo = [f'<div class="list"><div class="oblozhka"><h1>TETC</h1><p>Архитектура электронного газа</p><table><tbody>{soderzhanie}</tbody></table>'
             f'<p class="otkuda">Напечатано {kogda} из {versiya}. Правится не здесь, а в файлах .md в папке docs.</p></div></div>']
     for y, f, _ in GLAVY:
         p = os.path.normpath(os.path.join(TUT, f))
@@ -229,6 +230,8 @@ class Firefox:
 
 def main():
     kuda = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(TUT, 'TETC.pdf'))
+    if len(sys.argv) > 2:
+        GLAVY[:] = [(f'b{i}', os.path.abspath(f), '') for i, f in enumerate(sys.argv[2:])]
     papka = tempfile.mkdtemp(prefix='tetc-pdf-')
     ff = None
     try:
