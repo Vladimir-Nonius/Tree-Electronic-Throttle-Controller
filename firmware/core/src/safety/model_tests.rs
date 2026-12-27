@@ -5,6 +5,7 @@ use super::protection::Verdict;
 use super::*;
 
 mod gaps;
+mod grip_check;
 mod saved_state;
 mod start_check;
 mod stop_probe;
@@ -25,6 +26,8 @@ enum Broken {
     Offset(f32),
     /// Застыл на этом положении.
     Stuck(f32),
+    /// Показывает только эту долю хода.
+    Weak(f32),
     /// Две мс из пяти показания нет.
     Blinking,
 }
@@ -233,6 +236,7 @@ fn raw(position: f32, ends: &SensorEnds, broken: Broken, blink: bool) -> u16 {
         Broken::Short => return 65_520,
         Broken::Offset(offset) => position + offset,
         Broken::Stuck(place) => place,
+        Broken::Weak(share) => position * share,
         Broken::No | Broken::Blinking => position,
     };
     let span = f32::from(ends.open_raw) - f32::from(ends.closed_raw);
@@ -375,7 +379,7 @@ const SENSOR_FAILURES: [Broken; 6] =
 
 /// Датчик врёт: показывает возможное, но неверное положение.
 fn lies(sensor: &Broken) -> bool {
-    matches!(sensor, Broken::Stuck(_) | Broken::Offset(_))
+    matches!(sensor, Broken::Stuck(_) | Broken::Offset(_) | Broken::Weak(_))
 }
 
 /// Договор: отказал один датчик, любой из четырёх, любым способом. Мотоцикл едет, предел 30 %.
@@ -459,25 +463,6 @@ fn reset_during_open_loop_closing() {
     assert_eq!(rest, 300);
     bike.reset(true);
     assert_eq!(bike.last.mode, Mode::Off);
-}
-
-/// MEAS-23, MEAS-24: датчик ручки залип на нуле. Тяга появляется, когда водитель дважды открыл и отпустил ручку.
-#[test]
-fn stuck_grip_sensor_is_replaced() {
-    for sensor in 0..2 {
-        let mut bike = Bike::riding();
-        bike.grip_sensors[sensor] = Broken::Stuck(0.0);
-        for _ in 0..2 {
-            bike.grip = 60.0;
-            bike.run(300);
-            bike.grip = 0.0;
-            bike.run(300);
-        }
-        assert_eq!(bike.codes(), vec![11, 12]);
-        bike.grip = 25.0;
-        bike.run(200);
-        assert!((bike.throttle - 25.0).abs() < 1.0);
-    }
 }
 
 /// Код 25, MEAS-18: до включения датчик заслонки сместился. Проверка на упоре находит, какой именно.
@@ -1046,8 +1031,10 @@ fn random_failures_obey_contract() {
             bike.grip = 60.0;
             bike.run(500);
             assert!(first > 1 || bike.throttle > 24.0, "поездка {ride}: {:?} {}", bike.throttle_sensors, bike.throttle);
+            // Смещённый датчик ручки у края хода выходит за пределы показания. Он спорил, потом пропал: ползучий режим (MEAS-31).
+            let lied_then_lost = bike.codes().contains(&12) && bike.codes().contains(&13);
             assert!(
-                bike.last.reaction_level <= 1 && bike.last.bridge_command.is_on(),
+                bike.last.reaction_level <= 1 + u8::from(lied_then_lost) && bike.last.bridge_command.is_on(),
                 "поездка {ride}: {first} {:?} {:?} {:?}",
                 bike.throttle_sensors,
                 bike.grip_sensors,

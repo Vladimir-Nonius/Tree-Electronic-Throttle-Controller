@@ -204,8 +204,13 @@ pub struct Measured {
 impl Measured {
     /// Двигатель точно неподвижен: обороты достоверны и равны нулю (STRT-08, код 44).
     pub fn engine_stopped(&self) -> bool {
-        self.engine_rpm_valid && self.engine_rpm <= 0.0
+        engine_stopped(self.engine_rpm, self.engine_rpm_valid)
     }
+}
+
+/// Обороты достоверны и равны нулю.
+fn engine_stopped(engine_rpm: f32, engine_rpm_valid: bool) -> bool {
+    engine_rpm_valid && engine_rpm <= 0.0
 }
 
 /// Выход формирования задания.
