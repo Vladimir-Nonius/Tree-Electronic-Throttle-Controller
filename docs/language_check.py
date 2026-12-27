@@ -10,7 +10,7 @@
 import os, re, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-DOKUMENTY = ['plan', 'architecture', 'glossary', 'variables', 'regulator', 'calibration', 'decisions', '../PRAVILA']
+DOKUMENTY = ['plan', 'architecture', 'glossary', 'variables', 'regulator', 'calibration', 'faults', 'decisions', '../PRAVILA']
 SHEMY = ['architecture-ru.svg', 'regulator-ru.svg']
 SLOV = 20
 # прежние слова, у которых есть обычное значение: машина не отличит, смотрит человек
@@ -69,7 +69,7 @@ for d in DOKUMENTY:
             n = len(re.findall(r'[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*', p))
             if n > SLOV:
                 beda.append(f'{d}: {n} слов: {p[:90]}…')
-    if d in ('architecture', 'regulator', 'calibration', 'plan'):
+    if d in ('architecture', 'regulator', 'calibration', 'faults', 'plan'):
         beda += [f'{d}: `{n}` нет в реестре' for n in sorted(set(re.findall(r'`([a-z][a-z0-9]*_[a-z0-9_]+)`', t)) - imena)]
         for c in stroki_tablic(t):
             if len(c) == 3 and re.fullmatch(r'`\w+`', c[1]) and pary.get(c[0]) != c[1].strip('`'):
@@ -92,6 +92,8 @@ for c in stroki_tablic(chitat('architecture.ru.md').split('### Переменн�
         nado = {n for n, k in svyazi.items() if f in k[kuda]}
         beda += [f'architecture: {f} {chto} `{n}`, в реестре этого нет' for n in sorted(est - nado)]
         beda += [f'architecture: по реестру {f} {chto} `{n}`, в таблице этого нет' for n in sorted(nado - est)]
+kody = re.findall(r'^\| (\d\d) \|', chitat('faults.ru.md').split('## Чем опасно')[0], re.M)
+beda += [f'faults: код {k} встречается дважды' for k in sorted({k for k in kody if kody.count(k) > 1})]
 for f in SHEMY:
     t = re.sub(r'<[^>]*>', ' ', chitat(f))
     beda += [f'{f}: прежнее слово «{w}»' for w, r in OSNOVY.items() if r and re.search(r'(?<!\w)' + r, t, re.I)]
