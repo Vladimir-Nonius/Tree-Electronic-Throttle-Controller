@@ -69,6 +69,7 @@ for (const glava of [...document.querySelectorAll('section')]) {
         stroki(dalshe).replaceChildren();
         t.append(blok);
         while (!vlez(t) && stroki(blok).children.length > 2) stroki(dalshe).prepend(stroki(blok).lastElementChild);
+        if (stroki(dalshe).children.length === 1) stroki(dalshe).prepend(stroki(blok).lastElementChild);  // одну строку не переносят
         if (blok.tagName === 'OL') dalshe.start = blok.start + stroki(blok).children.length;
         if (vlez(t) && stroki(dalshe).children.length > 1) { t = novyy(); t.append(blok = dalshe); continue; }
         stroki(blok).append(...stroki(dalshe).children);
