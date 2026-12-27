@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 # coding: utf-8
-"""Язык документов: правила 1, 2, 3 и 6 словаря. Код 0: нарушений нет.
+"""Язык документов: правила 1, 2, 3, 6 и 10 словаря. Код 0: нарушений нет.
 
 1. Прежние слова из столбца «раньше» в документах не встречаются. Обычные слова русского языка перечислены в OBYCHNYE.
 2. Слово «журнал» стоит с полным названием.
 3. Предложение не длиннее 20 слов.
 6. Таблица «переменные между функциями» совпадает с реестром. Символ и имя в любой таблице «символ, имя» такие же, как в реестре; каждое `имя_с_единицей` в тексте есть в реестре.
+10. Слово «закрытие» стоит с полным названием, на схемах тоже.
 """
 import os, re, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-DOKUMENTY = ['contract', 'plan', 'architecture', 'glossary', 'variables', 'regulator', 'calibration', 'faults', 'requirements', 'decisions', '../PRAVILA']
-SHEMY = ['architecture-ru.svg', 'regulator-ru.svg']
+DOKUMENTY = ['contract', 'plan', 'architecture', 'glossary', 'variables', 'control', 'regulator', 'calibration', 'faults', 'requirements', 'decisions', '../PRAVILA']
+SHEMY = ['architecture-ru.svg', 'control-ru.svg', 'regulator-ru.svg']
 SLOV = 20
+# «закрытие» само по себе: не «плавное…», не «…без обратной связи», не «время закрытия», не пара «для открытия и закрытия», не слово в кавычках
+ZAKRYTIE = re.compile(r'(?<!«)(?<!плавное )(?<!плавного )(?<!плавном )(?<!принудительное )(?<!принудительного )(?<!принудительном )(?<!свободное )(?<!время )(?<!открытия и )'
+                      r'(?<!открытие или на )(?<!открытии и при )(?<!ток на )закрыти\w*(?!\w)(?! без обратной связи)', re.I)
 # прежние слова, у которых есть обычное значение: машина не отличит, смотрит человек
 OBYCHNYE = {'блок', 'код', 'ход', 'путь', 'место', 'ошибка', 'мотор', 'пружина', 'ручка', 'рука', 'вольты', 'газ', 'паспорт', 'отказ',
             'журнал', 'эталон', 'сверка', 'первый паспорт', 'проверяет', 'показывает', 'никто', 'лог', 'стол'}
@@ -62,6 +66,8 @@ for d in DOKUMENTY:
         for m in re.finditer(r'(?<!\w)' + r, chisto, re.I) if r else ():
             if r not in MOZHNO.get(d, ()) and m[0].lower() not in MOZHNO.get(d, ()):
                 beda.append(f'{d}: прежнее слово «{w}»: …{chisto[max(0, m.start() - 25):m.end() + 25]}…'.replace('\n', ' '))
+    if d != 'decisions':  # старые решения не переписывают
+        beda += [f'{d}: закрытие без полного названия: …{chisto[max(0, m.start() - 30):m.end() + 25]}…'.replace('\n', ' ') for m in ZAKRYTIE.finditer(chisto)]
     # правило 2: название всегда полное; само слово в кавычках можно
     beda += [f'{d}: журнал без полного названия: {m[0]}' for m in re.finditer(r'(?<!«)журнал\w*(?!\w)\]?(?!\]| технических решений| неисправностей контроллера).{0,25}', chisto, re.I)]
     for kusok in re.split(r'\n\s*\n|\n(?=[|\-#]|\d+\. )|\|', chisto):
@@ -69,17 +75,18 @@ for d in DOKUMENTY:
             n = len(re.findall(r'[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*', p))
             if n > SLOV:
                 beda.append(f'{d}: {n} слов: {p[:90]}…')
-    if d in ('contract', 'architecture', 'regulator', 'calibration', 'faults', 'requirements', 'plan'):
+    if d in ('contract', 'architecture', 'control', 'regulator', 'calibration', 'faults', 'requirements', 'plan'):
         beda += [f'{d}: `{n}` нет в реестре' for n in sorted(set(re.findall(r'`([a-z][a-z0-9]*_[a-z0-9_]+)`', t)) - imena)]
         for c in stroki_tablic(t):
             if len(c) == 3 and re.fullmatch(r'`\w+`', c[1]) and pary.get(c[0]) != c[1].strip('`'):
                 beda.append(f'{d}: {c[0]} это {c[1]}, а в реестре {pary.get(c[0])}')
 # «переменные между функциями» против столбца «вычисляет → использует» реестра
 svyazi, FUNKCII = {}, {'слой платы', 'измерение', 'формирование задания', 'управление', 'защита', 'индикация'}
+KTO = FUNKCII | {'главный цикл'}  # он только считает циклы, своих таблиц у него нет
 for c in stroki_tablic(reestr):
     if len(c) == 5 and '→' in c[3]:
         cep = [set(re.split(r',\s*', x.strip())) for x in c[3].split('→')]
-        if len(set().union(*cep)) < 2 or not set().union(*cep) <= FUNKCII:
+        if len(set().union(*cep)) < 2 or not set().union(*cep) <= KTO:
             continue  # переменная внутри одной функции
         for n in re.findall(r'`(\w+)`', c[1]):
             svyazi[n] = (set().union(*cep[1:]), set().union(*cep[:-1]))  # кто получает, кто отдаёт
@@ -127,4 +134,5 @@ for c in stroki_tablic(chitat('faults.ru.md').split('## Как вызвать')[
 for f in SHEMY:
     t = re.sub(r'<[^>]*>', ' ', chitat(f))
     beda += [f'{f}: прежнее слово «{w}»' for w, r in OSNOVY.items() if r and re.search(r'(?<!\w)' + r, t, re.I)]
+    beda += [f'{f}: закрытие без полного названия' for _ in ZAKRYTIE.finditer(re.sub(r'\s+', ' ', t))]
 sys.exit('\n'.join(beda) or 0)
