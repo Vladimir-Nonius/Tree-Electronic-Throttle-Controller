@@ -5,7 +5,7 @@
 1. Прежние слова из столбца «раньше» в документах не встречаются. Обычные слова русского языка перечислены в OBYCHNYE.
 2. Слово «журнал» стоит с полным названием.
 3. Предложение не длиннее 20 слов.
-6. Символ и имя в любой таблице «символ, имя» такие же, как в реестре; каждое `имя_с_единицей` в тексте есть в реестре.
+6. Таблица «переменные между функциями» совпадает с реестром. Символ и имя в любой таблице «символ, имя» такие же, как в реестре; каждое `имя_с_единицей` в тексте есть в реестре.
 """
 import os, re, sys
 
@@ -74,6 +74,24 @@ for d in DOKUMENTY:
         for c in stroki_tablic(t):
             if len(c) == 3 and re.fullmatch(r'`\w+`', c[1]) and pary.get(c[0]) != c[1].strip('`'):
                 beda.append(f'{d}: {c[0]} это {c[1]}, а в реестре {pary.get(c[0])}')
+# «переменные между функциями» против столбца «вычисляет → использует» реестра
+svyazi, FUNKCII = {}, {'слой платы', 'измерение', 'формирование задания', 'управление', 'защита', 'индикация'}
+for c in stroki_tablic(reestr):
+    if len(c) == 5 and '→' in c[3]:
+        cep = [set(re.split(r',\s*', x.strip())) for x in c[3].split('→')]
+        if len(set().union(*cep)) < 2 or not set().union(*cep) <= FUNKCII:
+            continue  # переменная внутри одной функции
+        for n in re.findall(r'`(\w+)`', c[1]):
+            svyazi[n] = (set().union(*cep[1:]), set().union(*cep[:-1]))  # кто получает, кто отдаёт
+for c in stroki_tablic(chitat('architecture.ru.md').split('### Переменные между функциями')[1].split('\n### ')[0]):
+    f = c[0].replace('индикация и связь', 'индикация')
+    if f in ('функция', '---'):
+        continue
+    for kuda, spisok, chto in ((0, c[1], 'получает'), (1, c[2], 'отдаёт')):
+        est = set(re.findall(r'`(\w+)`', spisok))
+        nado = {n for n, k in svyazi.items() if f in k[kuda]}
+        beda += [f'architecture: {f} {chto} `{n}`, в реестре этого нет' for n in sorted(est - nado)]
+        beda += [f'architecture: по реестру {f} {chto} `{n}`, в таблице этого нет' for n in sorted(nado - est)]
 for f in SHEMY:
     t = re.sub(r'<[^>]*>', ' ', chitat(f))
     beda += [f'{f}: прежнее слово «{w}»' for w, r in OSNOVY.items() if r and re.search(r'(?<!\w)' + r, t, re.I)]

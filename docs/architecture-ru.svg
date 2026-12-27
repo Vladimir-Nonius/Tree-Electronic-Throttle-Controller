@@ -55,6 +55,6 @@
 <text x="103" y="40">положения, %;</text><text x="103" y="56">признаки достоверности;</text><text x="103" y="72">состояние моста</text>
 <text x="314" y="208" text-anchor="end">задание r, %</text><text x="406" y="208">уровень</text><text x="584" y="208" text-anchor="end">уровень</text>
 <text x="707" y="190">напряжение</text><text x="707" y="206">U, В; запрос</text><text x="707" y="222">отключить</text><text x="921" y="208">код, уровень</text>
-<text x="804" y="330" text-anchor="end" font-weight="700">команда мосту:</text><text x="804" y="346" text-anchor="end">коэффициент</text><text x="804" y="362" text-anchor="end">заполнения, %</text>
+<text x="804" y="330" text-anchor="end" font-weight="700">команда мосту:</text><text x="804" y="346" text-anchor="end">напряжение, В,</text><text x="804" y="362" text-anchor="end">или отключить</text>
 </g>
 </svg>
