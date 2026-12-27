@@ -90,6 +90,10 @@ pub const STUCK_TIME_MS: u32 = 500;
 pub const OSCILLATION_PCT: f32 = 1.0;
 /// % хода: размах колебаний, при котором заслонку закрывают.
 pub const OSCILLATION_MAX_PCT: f32 = 3.5;
+/// изменения направления: сколько крупных колебаний без просьбы задания допустимо за окно.
+pub const OSCILLATION_MAX_COUNT: u32 = 3;
+/// мс: окно счёта крупных колебаний.
+pub const OSCILLATION_MAX_WINDOW_MS: u32 = 1000;
 /// изменения направления: сколько их допустимо за окно.
 pub const OSCILLATION_COUNT: u32 = 14;
 /// мс: окно счёта колебаний.

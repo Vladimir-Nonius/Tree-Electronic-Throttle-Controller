@@ -538,6 +538,23 @@ fn oscillation_closes_throttle() {
     assert!(bike.codes().contains(&37));
 }
 
+/// Договор: раскачка больше 3,5 % без просьбы водителя это авария, от 2 до 25 раз в секунду. Меньше 3,5 % не закрываем.
+#[test]
+fn slow_oscillation_closes_throttle() {
+    for half_period_ms in [20, 40, 80, 160, 240] {
+        for (swing, level) in [(3.2, 0), (4.0, 3), (30.0, 3)] {
+            let mut bike = Bike::riding_at(50.0);
+            bike.jammed = true; // положение задаём сами
+            for ms in 0..1300u32 {
+                let up = (ms / half_period_ms).is_multiple_of(2);
+                bike.throttle = if up { 50.0 - swing / 2.0 } else { 50.0 + swing / 2.0 };
+                bike.tick();
+            }
+            assert_eq!(bike.last.reaction_level, level, "{half_period_ms} мс, размах {swing}: {:?}", bike.codes());
+        }
+    }
+}
+
 /// Договор: на неровной дороге ручка дрожит вместе с рукой 15…30 раз в секунду. Заслонка исправна, газ не закрываем.
 #[test]
 fn shaking_hand_is_not_oscillation() {

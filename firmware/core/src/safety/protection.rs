@@ -218,8 +218,8 @@ impl Observer {
         Self {
             setpoints: LagWindow::new(),
             grips: LagWindow::new(),
-            small_swings: AxisSwings::new(OSCILLATION_PCT),
-            large_swings: AxisSwings::new(OSCILLATION_MAX_PCT),
+            small_swings: AxisSwings::new(OSCILLATION_PCT, OSCILLATION_COUNT, OSCILLATION_WINDOW_MS),
+            large_swings: AxisSwings::new(OSCILLATION_MAX_PCT, OSCILLATION_MAX_COUNT, OSCILLATION_MAX_WINDOW_MS),
             retry: BridgeRetry::new(),
         }
     }
@@ -228,8 +228,8 @@ impl Observer {
         let measured = inputs.measured;
         self.setpoints.push(inputs.setpoint.setpoint_pct);
         self.grips.push(measured.grip.pct.unwrap_or(0.0).max(0.0));
-        self.small_swings.update(&measured.position, inputs.setpoint.setpoint_pct, inputs.cycle);
-        self.large_swings.update(&measured.position, inputs.setpoint.setpoint_pct, inputs.cycle);
+        self.small_swings.update(inputs);
+        self.large_swings.update(inputs);
         self.retry.update(bridge_status(measured), bridge_was_on);
     }
 
@@ -473,8 +473,8 @@ impl Swings {
     }
 
     /// Сколько раз направление изменилось за окно.
-    fn turns_in_window(&self, cycle: u32) -> usize {
-        self.turns.iter().flatten().filter(|turn| cycle.wrapping_sub(**turn) < OSCILLATION_WINDOW_MS).count()
+    fn turns_in(&self, window_ms: u32, cycle: u32) -> usize {
+        self.turns.iter().flatten().filter(|turn| cycle.wrapping_sub(**turn) < window_ms).count()
     }
 }
 
@@ -484,30 +484,41 @@ struct AxisSwings {
     main: Swings,
     backup: Swings,
     setpoint: Swings,
+    /// Сколько изменений направления без просьбы задания допустимо за окно.
+    allowed_turns: u32,
+    window_ms: u32,
 }
 
 impl AxisSwings {
-    const fn new(min_swing_pct: f32) -> Self {
+    /// Задание считаем с наименьшим размахом: рука у самого порога не должна выглядеть раскачкой.
+    const fn new(min_swing_pct: f32, allowed_turns: u32, window_ms: u32) -> Self {
         let still = Swings::new(min_swing_pct);
-        Self { main: still, backup: still, setpoint: still }
+        Self { main: still, backup: still, setpoint: Swings::new(OSCILLATION_PCT), allowed_turns, window_ms }
     }
 
-    fn update(&mut self, throttle: &AxisReading, setpoint_pct: f32, cycle: u32) {
-        self.setpoint.update(setpoint_pct, cycle);
-        if let Some(position) = throttle.main_pct {
-            self.main.update(position, cycle);
+    /// Считаем, только пока заслонка обязана следовать заданию. В стартовой проверке она движется без него.
+    /// Принудительное закрытие счёт не обнуляет: крупная раскачка сама его включает.
+    fn update(&mut self, inputs: &ProtectionInputs) {
+        if !matches!(inputs.control.mode, Mode::Normal | Mode::ForcedClosing) {
+            *self = Self::new(self.main.min_swing_pct, self.allowed_turns, self.window_ms);
+            return;
         }
-        if let Some(position) = throttle.backup_pct {
-            self.backup.update(position, cycle);
+        self.setpoint.update(inputs.setpoint.setpoint_pct, inputs.cycle);
+        if let Some(pct) = inputs.measured.position.main_pct {
+            self.main.update(pct, inputs.cycle);
+        }
+        if let Some(pct) = inputs.measured.position.backup_pct {
+            self.backup.update(pct, inputs.cycle);
         }
     }
 
-    /// Условие должно выполниться по каждому достоверному датчику.
-    fn too_many(&self, throttle: &AxisReading, cycle: u32) -> bool {
-        let allowed = self.setpoint.turns_in_window(cycle).saturating_add(OSCILLATION_COUNT as usize);
-        let main_calm = throttle.main_pct.is_some() && self.main.turns_in_window(cycle) <= allowed;
-        let backup_calm = throttle.backup_pct.is_some() && self.backup.turns_in_window(cycle) <= allowed;
-        !both_sensors_lost(throttle) && !main_calm && !backup_calm
+    /// Условие должно выполниться по каждому достоверному датчику. Заслонка отстаёт, поэтому окно задания длиннее.
+    fn too_many(&self, position: &AxisReading, cycle: u32) -> bool {
+        let requested = self.setpoint.turns_in(self.window_ms.saturating_add(LAG_WINDOW_MS), cycle);
+        let allowed = requested.saturating_add(self.allowed_turns as usize);
+        let main_calm = position.main_pct.is_some() && self.main.turns_in(self.window_ms, cycle) <= allowed;
+        let backup_calm = position.backup_pct.is_some() && self.backup.turns_in(self.window_ms, cycle) <= allowed;
+        !both_sensors_lost(position) && !main_calm && !backup_calm
     }
 }
 
