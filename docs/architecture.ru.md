@@ -1,6 +1,6 @@
 # Архитектура
 
-Документ определяет, из каких частей состоит программа контроллера, что они передают друг другу и куда добавляют новую функцию. Он описывает, как должно быть. Отличия существующей программы собирают в [план работ](plan.ru.md).
+Документ определяет, из каких частей состоит программа контроллера, что они передают друг другу и куда добавляют новую функцию. Он описывает, как должно быть. Программу пишут по нему заново, состояние частей показывает [план работ](plan.ru.md).
 
 **Состояние: утверждена.** Архитектуру изменяют только вместе с записью в [журнале технических решений проекта](decisions.ru.md).
 
@@ -36,7 +36,11 @@
 
 Линии питания показывают, какие датчики перестают работать вместе. Так подключают новую плату, на стенде источник один.
 
-Схема не показывает напряжение сети, зажигание, вход от ЭБУ, контроль процессора, состояние связи и энергонезависимую память. Их описывают разделы ниже.
+Зелёным показана калибровка. Это режим управления, а не отдельная программа. Её запускает только человек при неподвижном двигателе. Результат она записывает в паспорта.
+
+Напряжение любого режима проходит через защиту: калибровка заслонки не имеет своего пути к мосту.
+
+Команда человека проходит через измерение, как и остальные входы. Схема не показывает напряжение сети, зажигание, вход от ЭБУ, контроль процессора и состояние связи. Их описывают разделы ниже.
 
 Контур управления ведёт заслонку за ручкой газа. Защита стоит между управлением и мостом: другого пути к мосту нет.
 
@@ -632,13 +636,13 @@
 
 | функция | вход | выход |
 |---|---|---|
-| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `ecu_age_ms`, `spring_reference_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile`, `start_check_result` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `throttle_profile_status`, `grip_profile_status` |
+| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `ecu_age_ms`, `spring_reference_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile`, `start_check_result` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `throttle_profile_status`, `grip_profile_status` |
 | формирование задания | `grip_pct`, `grip_valid`, `position_pct`, `engine_rpm`, `engine_rpm_valid`, `bridge_off_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level`, `fault_codes` | `setpoint_pct`, `flow_mark_2` |
-| управление | `throttle_raw_1`, `throttle_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
+| управление | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
 | защита | `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `setpoint_pct`, `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `human_command`, `mode`, `start_check_result`, `gain_at_limit`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `throttle_profile_status`, `grip_profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `reset_count`, `cycle_late_count`, `monitor_question`, `comm_status` | `bridge_command`, `reaction_level`, `fault_codes`, `bridge_off_ms`, `rpm_limit_request`, `monitor_answer` |
 | индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | `comm_status`, лампа, светодиод, сообщения, запись прогона |
 
-Показания `throttle_raw_1` и `throttle_raw_2` управление использует только в калибровке заслонки: физического паспорта ещё нет. В этом режиме признак датчика означает, что показание лежит в допустимом диапазоне.
+Показания `throttle_raw_1` и `throttle_raw_2` управление использует только в калибровке заслонки, `grip_raw_1` и `grip_raw_2` только в калибровке ручки. Паспорта в это время ещё нет. В этом режиме признак датчика означает, что показание лежит в допустимом диапазоне.
 
 Новую переменную сначала вносят в реестр, затем в эту таблицу, и только потом в программу.
 

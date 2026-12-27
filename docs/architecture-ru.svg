@@ -1,70 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 0 1024 712" font-family="'Droid Sans','Noto Sans','Liberation Sans',Arial,sans-serif" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 0 1024 862" font-family="'Droid Sans','Noto Sans','Liberation Sans',Arial,sans-serif" role="img">
 <title>Архитектура: контур управления с обратной связью и защита между управлением и мостом</title>
 <defs>
 <marker id="k" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#33475b"/></marker>
 <marker id="o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#1c5f9e"/></marker>
 <marker id="z" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#b3541a"/></marker>
+<marker id="p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#2c7a4b"/></marker>
 </defs>
-<rect x="-14" width="1024" height="712" fill="#fff"/>
+<rect x="-14" width="1024" height="862" fill="#fff"/>
 <g stroke="none">
 <rect x="-14" y="0" width="1024" height="176" rx="8" fill="#fdf5ec"/>
-<rect x="-14" y="184" width="1024" height="216" rx="8" fill="#f1f6fb"/>
-<rect x="-14" y="450" width="1024" height="262" rx="8" fill="#f4f4f4"/>
+<rect x="-14" y="184" width="1024" height="366" rx="8" fill="#f1f6fb"/>
+<rect x="-14" y="600" width="1024" height="262" rx="8" fill="#f4f4f4"/>
 </g>
 <g font-size="13" font-weight="700">
-<text x="800" y="393" text-anchor="end" fill="#1c5f9e">КОНТУР УПРАВЛЕНИЯ, программа</text>
-<text x="990" y="700" text-anchor="end" fill="#666">КОНТУР УПРАВЛЕНИЯ, аппаратура</text>
+<text x="800" y="543" text-anchor="end" fill="#1c5f9e">КОНТУР УПРАВЛЕНИЯ, программа</text>
+<text x="990" y="850" text-anchor="end" fill="#666">КОНТУР УПРАВЛЕНИЯ, аппаратура</text>
 </g>
 <rect x="285" y="16" width="710" height="130" rx="9" fill="#fbe3cc" stroke="#b3541a" stroke-width="2.5"/>
 <g fill="#fff" stroke="#b3541a" stroke-width="1.5">
 <rect x="305" y="54" width="190" height="74" rx="7"/><rect x="545" y="54" width="190" height="74" rx="7"/><rect x="785" y="54" width="190" height="74" rx="7"/>
 </g>
 <g fill="#fff" stroke="#1c5f9e" stroke-width="1.5">
-<rect x="15" y="236" width="160" height="70" rx="7"/><rect x="285" y="236" width="160" height="70" rx="7"/><rect x="555" y="236" width="160" height="70" rx="7"/><rect x="835" y="236" width="160" height="70" rx="7"/>
+<rect x="15" y="236" width="160" height="70" rx="7"/><rect x="285" y="236" width="160" height="70" rx="7"/><rect x="555" y="236" width="160" height="240" rx="7"/><rect x="835" y="236" width="160" height="70" rx="7"/>
 </g>
 <g fill="#fff" stroke="#777" stroke-width="1.5">
-<rect x="-14" y="408" width="1024" height="34" rx="6" fill="#e3e8ee" stroke="none"/><rect x="15" y="478" width="130" height="70" rx="7"/><rect x="200" y="478" width="130" height="70" rx="7"/><rect x="420" y="478" width="150" height="70" rx="7"/><rect x="640" y="478" width="110" height="70" rx="7"/><rect x="865" y="478" width="130" height="70" rx="7"/>
+<rect x="-14" y="558" width="1024" height="34" rx="6" fill="#e3e8ee" stroke="none"/><rect x="15" y="628" width="130" height="70" rx="7"/><rect x="200" y="628" width="130" height="70" rx="7"/><rect x="420" y="628" width="150" height="70" rx="7"/><rect x="640" y="628" width="110" height="70" rx="7"/><rect x="865" y="628" width="130" height="70" rx="7"/>
 </g>
 <text x="640" y="42" font-size="17" font-weight="700" fill="#8a3f12" text-anchor="middle">ЗАЩИТА: одна функция, три шага подряд</text>
 <g font-size="16" font-weight="700" fill="#1d2b3a" text-anchor="middle">
 <text x="400" y="82">1. Обнаружить</text><text x="640" y="82">2. Решить</text><text x="880" y="82">3. Исполнить</text>
 <text x="95" y="262">Измерение</text><text x="365" y="266">Формирование</text><text x="365" y="286">задания</text><text x="635" y="262">Управление</text><text x="915" y="266">Индикация</text><text x="915" y="286">и связь</text>
-<text x="80" y="499">Ручка газа</text><text x="265" y="499" font-size="15">Датчики</text><text x="495" y="508">Заслонка</text><text x="495" y="528">и пружина</text><text x="695" y="508">Мотор</text><text x="695" y="528">заслонки</text><text x="930" y="518">Мост</text>
+<text x="80" y="649">Ручка газа</text><text x="265" y="649" font-size="15">Датчики</text><text x="495" y="658">Заслонка</text><text x="495" y="678">и пружина</text><text x="695" y="658">Мотор</text><text x="695" y="678">заслонки</text><text x="930" y="668">Мост</text>
 </g>
 <g font-size="12.5" fill="#5a4636" text-anchor="middle">
-<text x="95" y="281">отбрасывает</text><text x="95" y="296">недостоверное</text><text x="635" y="281">сглаживает задание,</text><text x="635" y="296">ведёт заслонку</text><text x="265" y="513">заслонки</text><text x="400" y="101">сравнить с пределами</text><text x="400" y="117">из таблицы</text><text x="640" y="101">назначить один</text><text x="640" y="117">уровень реакции 0…4</text><text x="880" y="101">включить или</text><text x="880" y="117">отключить мост</text>
+<text x="95" y="281">отбрасывает</text><text x="95" y="296">недостоверное</text><text x="635" y="280">один режим</text><text x="635" y="295">в каждый момент</text><text x="265" y="663">заслонки</text><text x="400" y="101">сравнить с пределами</text><text x="400" y="117">из таблицы</text><text x="640" y="101">назначить один</text><text x="640" y="117">уровень реакции 0…4</text><text x="880" y="101">включить или</text><text x="880" y="117">отключить мост</text>
 </g>
 <g fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)">
 <path d="M175 271 H283"/><path d="M445 271 H553"/>
-<path d="M865 513 H752"/><path d="M640 513 H572"/><path d="M420 513 H332"/>
-<path d="M55 478 V308"/><path d="M265 478 V460 H105 V308"/><path d="M930 548 V680 H-4 V271 H13"/>
+<path d="M865 663 H752"/><path d="M640 663 H572"/><path d="M420 663 H332"/>
+<path d="M55 628 V308"/><path d="M265 628 V610 H105 V308"/><path d="M930 698 V830 H-4 V271 H13"/>
 </g>
-<path d="M150 306 V356 H635 V310" fill="none" stroke="#1c5f9e" stroke-width="5" marker-end="url(#o)"/>
+<path d="M150 306 V506 H635 V480" fill="none" stroke="#1c5f9e" stroke-width="5" marker-end="url(#o)"/>
 <g fill="none" stroke="#b3541a" stroke-width="1.8" marker-end="url(#z)">
 <path d="M495 91 H543"/><path d="M735 91 H783"/>
 <path d="M95 236 V91 H283"/><path d="M320 236 V148"/><path d="M400 146 V234"/><path d="M590 146 V234"/><path d="M665 236 V148"/><path d="M700 236 V148"/><path d="M915 146 V234"/>
 </g>
-<path d="M812 146 V598" fill="none" stroke="#b3541a" stroke-width="1.8" marker-end="url(#z)"/>
-<path d="M824 146 V460 H930 V476" fill="none" stroke="#b3541a" stroke-width="3.5" marker-end="url(#z)"/>
+<path d="M812 146 V748" fill="none" stroke="#b3541a" stroke-width="1.8" marker-end="url(#z)"/>
+<path d="M824 146 V610 H930 V626" fill="none" stroke="#b3541a" stroke-width="3.5" marker-end="url(#z)"/>
 <g font-size="13" fill="#33475b" text-anchor="middle">
 <text x="229" y="247">положение</text><text x="229" y="263">ручки, %</text><text x="499" y="263">задание r, %</text>
-<text x="782" y="505">U, В</text><text x="606" y="505">момент</text><text x="376" y="505">угол</text><text x="600" y="672">состояние моста</text>
+<text x="782" y="655">U, В</text><text x="606" y="655">момент</text><text x="376" y="655">угол</text><text x="600" y="822">состояние моста</text>
 </g>
-<text x="112" y="400" font-size="13" fill="#33475b">показания, 0…65 520</text><text x="560" y="430" font-size="14" fill="#33475b" text-anchor="middle"><tspan font-weight="700">СЛОЙ ПЛАТЫ:</tspan> усредняет показания за цикл, превращает команду в ШИМ</text>
-<text x="385" y="377" font-size="16" font-weight="700" fill="#1c5f9e" text-anchor="middle">ОБРАТНАЯ СВЯЗЬ: положение заслонки x, %</text>
+<text x="112" y="550" font-size="13" fill="#33475b">показания, 0…65 520</text><text x="560" y="580" font-size="14" fill="#33475b" text-anchor="middle"><tspan font-weight="700">СЛОЙ ПЛАТЫ:</tspan> усредняет показания за цикл, превращает команду в ШИМ</text>
+<text x="385" y="527" font-size="16" font-weight="700" fill="#1c5f9e" text-anchor="middle">ОБРАТНАЯ СВЯЗЬ: положение заслонки x, %</text>
 <g font-size="13" fill="#8a3f12">
 <text x="103" y="40">положения и признаки</text><text x="103" y="56">каждого датчика;</text><text x="103" y="72">состояние моста</text>
 <text x="314" y="208" text-anchor="end">задание r, %</text><text x="406" y="208">уровень</text><text x="584" y="208" text-anchor="end">уровень</text>
-<text x="707" y="190">напряжение</text><text x="707" y="206">U, В; запрос</text><text x="707" y="222">отключить</text><text x="921" y="208">код, уровень</text>
-<text x="804" y="330" text-anchor="end" font-weight="700">команда мосту:</text><text x="804" y="346" text-anchor="end">напряжение, В,</text><text x="804" y="362" text-anchor="end">или отключить</text>
+<text x="707" y="190">любой режим:</text><text x="707" y="206">U, В, или</text><text x="707" y="222">«отключить»</text><text x="921" y="208">код, уровень</text>
+<text x="804" y="493" text-anchor="end" font-weight="700">команда мосту:</text><text x="804" y="509" text-anchor="end">напряжение, В,</text><text x="804" y="525" text-anchor="end">или отключить</text>
 </g>
 <g fill="none" stroke-width="2.4">
-<g stroke="#2f7d4f"><rect x="22" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="6" y="604" width="82" height="34" rx="6" fill="#eef8f1"/><path d="M49 604 V546"/></g>
-<g stroke="#7a4fa3"><rect x="84" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="96" y="604" width="82" height="34" rx="6" fill="#f5eefb"/><path d="M111 604 V546"/></g>
-<g stroke="#b07a10"><rect x="207" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="269" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="194" y="604" width="142" height="34" rx="6" fill="#fdf6e3"/><path d="M265 604 V574 M234 546 V574 H296 V546"/></g>
+<g stroke="#2f7d4f"><rect x="22" y="670" width="54" height="24" rx="4" fill="#fff"/><rect x="6" y="754" width="82" height="34" rx="6" fill="#eef8f1"/><path d="M49 754 V696"/></g>
+<g stroke="#7a4fa3"><rect x="84" y="670" width="54" height="24" rx="4" fill="#fff"/><rect x="96" y="754" width="82" height="34" rx="6" fill="#f5eefb"/><path d="M111 754 V696"/></g>
+<g stroke="#b07a10"><rect x="207" y="670" width="54" height="24" rx="4" fill="#fff"/><rect x="269" y="670" width="54" height="24" rx="4" fill="#fff"/><rect x="194" y="754" width="142" height="34" rx="6" fill="#fdf6e3"/><path d="M265 754 V724 M234 696 V724 H296 V696"/></g>
 </g>
-<g font-size="13" fill="#1d2b3a" text-anchor="middle"><text x="49" y="537">датч. 1</text><text x="111" y="537">датч. 2</text><text x="234" y="537">датч. 1</text><text x="296" y="537">датч. 2</text><text x="47" y="626" font-weight="700">Питание 1</text><text x="137" y="626" font-weight="700">Питание 2</text><text x="265" y="619" font-weight="700">Одно питание</text><text x="265" y="633" font-size="12">на два датчика</text></g>
-<path d="M995 271 H1003 V617 H884" fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)"/><text x="890" y="609" font-size="13" fill="#33475b">заслонка, ручка</text>
-<rect x="742" y="600" width="140" height="34" rx="6" fill="#fff" stroke="#777" stroke-width="1.5"/><text x="812" y="622" font-size="15" font-weight="700" fill="#1d2b3a" text-anchor="middle">ЭБУ двигателя</text>
-<text x="804" y="585" font-size="13" fill="#8a3f12" text-anchor="end">уровни 3 и 4: ограничить обороты</text>
+<g font-size="13" fill="#1d2b3a" text-anchor="middle"><text x="49" y="687">датч. 1</text><text x="111" y="687">датч. 2</text><text x="234" y="687">датч. 1</text><text x="296" y="687">датч. 2</text><text x="47" y="776" font-weight="700">Питание 1</text><text x="137" y="776" font-weight="700">Питание 2</text><text x="265" y="769" font-weight="700">Одно питание</text><text x="265" y="783" font-size="12">на два датчика</text></g>
+<path d="M995 271 H1003 V767 H884" fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)"/><text x="890" y="759" font-size="13" fill="#33475b">заслонка, ручка</text>
+<rect x="742" y="750" width="140" height="34" rx="6" fill="#fff" stroke="#777" stroke-width="1.5"/><text x="812" y="772" font-size="15" font-weight="700" fill="#1d2b3a" text-anchor="middle">ЭБУ двигателя</text>
+<text x="804" y="735" font-size="13" fill="#8a3f12" text-anchor="end">уровни 3 и 4: ограничить обороты</text>
+<g font-size="12" text-anchor="middle">
+<rect x="563" y="308" width="144" height="26" rx="5" fill="#f1f6fb" stroke="#1c5f9e" stroke-width="1.4"/><text x="635" y="325.5" fill="#1d2b3a" font-weight="700">регулятор</text>
+<rect x="563" y="340" width="144" height="26" rx="5" fill="#f1f6fb" stroke="#1c5f9e" stroke-width="1.4"/><text x="635" y="357.5" fill="#1d2b3a" font-weight="700">стартовая проверка</text>
+<rect x="563" y="372" width="144" height="26" rx="5" fill="#f1f6fb" stroke="#1c5f9e" stroke-width="1.4"/><text x="635" y="389.5" fill="#1d2b3a" font-weight="700">закрытие</text>
+<rect x="563" y="404" width="144" height="26" rx="5" fill="#e9f6ee" stroke="#2c7a4b" stroke-width="1.4"/><text x="635" y="421.5" fill="#1d5a36" font-weight="700">калибровка заслонки</text>
+<rect x="563" y="436" width="144" height="26" rx="5" fill="#e9f6ee" stroke="#2c7a4b" stroke-width="1.4"/><text x="635" y="453.5" fill="#1d5a36" font-weight="700">калибровка ручки</text>
+</g>
+<rect x="285" y="380" width="160" height="82" rx="7" fill="#e9f6ee" stroke="#2c7a4b" stroke-width="1.8"/>
+<text x="365" y="403" font-size="16" font-weight="700" fill="#1d5a36" text-anchor="middle">Паспорта</text>
+<g font-size="12.5" fill="#1d5a36" text-anchor="middle"><text x="365" y="421">заслонки и ручки,</text><text x="365" y="436">измеренные числа.</text><text x="365" y="451">Хранит слой платы</text></g>
+<g fill="none" stroke="#2c7a4b" stroke-width="2" marker-end="url(#p)">
+<path d="M563 417 H504 V432 H447"/><path d="M563 449 H447"/><path d="M445 392 H520 V321 H561"/><path d="M285 421 H166 V308"/>
+</g>
+<g font-size="13" fill="#1d5a36" text-anchor="middle"><text x="505" y="467">новый паспорт</text><text x="226" y="412">упоры датчиков</text><text x="478" y="345">числа</text><text x="478" y="360">заслонки</text></g>
+<rect x="850" y="392" width="140" height="82" rx="7" fill="#e9f6ee" stroke="#2c7a4b" stroke-width="1.8"/>
+<text x="920" y="415" font-size="16" font-weight="700" fill="#1d5a36" text-anchor="middle">Человек</text>
+<g font-size="12.5" fill="#1d5a36" text-anchor="middle"><text x="920" y="433">кнопка или USB,</text><text x="920" y="448">двигатель</text><text x="920" y="463">неподвижен</text></g>
+<path d="M850 433 H717" fill="none" stroke="#2c7a4b" stroke-width="2" marker-end="url(#p)"/>
+<g font-size="13" fill="#1d5a36" text-anchor="middle"><text x="764" y="409">команда</text><text x="764" y="425">«калибровка»</text></g>
 </svg>
