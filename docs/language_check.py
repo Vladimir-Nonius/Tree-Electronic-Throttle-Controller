@@ -62,8 +62,8 @@ for d in DOKUMENTY:
         for m in re.finditer(r'(?<!\w)' + r, chisto, re.I) if r else ():
             if r not in MOZHNO.get(d, ()) and m[0].lower() not in MOZHNO.get(d, ()):
                 beda.append(f'{d}: прежнее слово «{w}»: …{chisto[max(0, m.start() - 25):m.end() + 25]}…'.replace('\n', ' '))
-    if d != 'glossary':  # правило 2: журналов два, название всегда полное
-        beda += [f'{d}: журнал без полного названия: {m[0]}' for m in re.finditer(r'журнал\w*(?!\w)\]?(?!\]| технических решений| неисправностей контроллера).{0,25}', chisto, re.I)]
+    # правило 2: название всегда полное; само слово в кавычках можно
+    beda += [f'{d}: журнал без полного названия: {m[0]}' for m in re.finditer(r'(?<!«)журнал\w*(?!\w)\]?(?!\]| технических решений| неисправностей контроллера).{0,25}', chisto, re.I)]
     for kusok in re.split(r'\n\s*\n|\n(?=[|\-#]|\d+\. )|\|', chisto):
         for p in re.split(r'(?<=[.!?:])\s+', re.sub(r'[*\[\]]', '', kusok.replace('\n', ' '))):
             n = len(re.findall(r'[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*', p))
