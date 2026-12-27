@@ -58,8 +58,9 @@
 <text x="804" y="330" text-anchor="end" font-weight="700">команда мосту:</text><text x="804" y="346" text-anchor="end">напряжение, В,</text><text x="804" y="362" text-anchor="end">или отключить</text>
 </g>
 <g fill="none" stroke-width="2.4">
-<g stroke="#2f7d4f"><rect x="22" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="207" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="22" y="604" width="120" height="34" rx="6" fill="#eef8f1"/><path d="M49 604 V546"/><path d="M125 604 V586 H234 V546"/></g>
-<g stroke="#7a4fa3"><rect x="84" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="269" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="205" y="604" width="120" height="34" rx="6" fill="#f5eefb"/><path d="M296 604 V546"/><path d="M220 604 V568 H111 V546"/></g>
+<g stroke="#2f7d4f"><rect x="22" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="6" y="604" width="82" height="34" rx="6" fill="#eef8f1"/><path d="M49 604 V546"/></g>
+<g stroke="#7a4fa3"><rect x="84" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="96" y="604" width="82" height="34" rx="6" fill="#f5eefb"/><path d="M111 604 V546"/></g>
+<g stroke="#b07a10"><rect x="207" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="269" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="194" y="604" width="142" height="34" rx="6" fill="#fdf6e3"/><path d="M265 604 V574 M234 546 V574 H296 V546"/></g>
 </g>
-<g font-size="13" fill="#1d2b3a" text-anchor="middle"><text x="49" y="537">датч. 1</text><text x="111" y="537">датч. 2</text><text x="234" y="537">датч. 1</text><text x="296" y="537">датч. 2</text><text x="82" y="626" font-weight="700">Питание 1</text><text x="265" y="626" font-weight="700">Питание 2</text></g>
+<g font-size="13" fill="#1d2b3a" text-anchor="middle"><text x="49" y="537">датч. 1</text><text x="111" y="537">датч. 2</text><text x="234" y="537">датч. 1</text><text x="296" y="537">датч. 2</text><text x="47" y="626" font-weight="700">Питание 1</text><text x="137" y="626" font-weight="700">Питание 2</text><text x="265" y="619" font-weight="700">Одно питание</text><text x="265" y="633" font-size="12">на два датчика</text></g>
 </svg>
