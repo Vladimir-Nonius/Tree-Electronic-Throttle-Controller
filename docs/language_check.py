@@ -10,7 +10,7 @@
 import os, re, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-DOKUMENTY = ['plan', 'architecture', 'glossary', 'variables', 'regulator', 'calibration', 'faults', 'requirements', 'decisions', '../PRAVILA']
+DOKUMENTY = ['contract', 'plan', 'architecture', 'glossary', 'variables', 'regulator', 'calibration', 'faults', 'requirements', 'decisions', '../PRAVILA']
 SHEMY = ['architecture-ru.svg', 'regulator-ru.svg']
 SLOV = 20
 # прежние слова, у которых есть обычное значение: машина не отличит, смотрит человек
@@ -69,7 +69,7 @@ for d in DOKUMENTY:
             n = len(re.findall(r'[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*', p))
             if n > SLOV:
                 beda.append(f'{d}: {n} слов: {p[:90]}…')
-    if d in ('architecture', 'regulator', 'calibration', 'faults', 'requirements', 'plan'):
+    if d in ('contract', 'architecture', 'regulator', 'calibration', 'faults', 'requirements', 'plan'):
         beda += [f'{d}: `{n}` нет в реестре' for n in sorted(set(re.findall(r'`([a-z][a-z0-9]*_[a-z0-9_]+)`', t)) - imena)]
         for c in stroki_tablic(t):
             if len(c) == 3 and re.fullmatch(r'`\w+`', c[1]) and pary.get(c[0]) != c[1].strip('`'):
@@ -109,6 +109,21 @@ novye = reestr[reestr.index('## Пределы, назначенные'):reestr.
 ispolzuyut = chitat('requirements.ru.md') + chitat('faults.ru.md')
 beda += [f'requirements: число {n} назначено, но ни одно требование его не использует'
          for l in re.findall(r'^\| (`.*?) \|', novye, re.M) for n in re.findall(r'`(\w+)`', l) if f'`{n}`' not in ispolzuyut]
+# числа договора: «100 мс (`имя`)» обязано совпасть с реестром
+chislo = {}
+for c in stroki_tablic(reestr):
+    if len(c) == 4 and '`' in c[0]:
+        for n, z in zip(re.findall(r'`(\w+)`', c[0]), re.split(r'; | и ', c[1])):
+            if re.fullmatch(r'\d+(?:,\d+)?', z):
+                chislo[n] = z
+for z, n in re.findall(r'(\d+(?:,\d+)?) (?:мс|%|В|попытки) \(`(\w+)`\)', chitat('contract.ru.md')):
+    if chislo.get(n) != z:
+        beda.append(f'contract: {n} в договоре {z}, в реестре {chislo.get(n)}')
+# каждая неисправность, которая закрывает заслонку, стоит в договоре
+v_dogovore = set(re.findall(r'(?<!\d)[1-8]\d(?!\d)', ' '.join(c[3] for c in stroki_tablic(chitat('contract.ru.md')) if len(c) == 4) + ' 56'))
+for c in stroki_tablic(chitat('faults.ru.md').split('## Как вызвать')[0]):
+    if len(c) == 8 and re.fullmatch(r'\d\d', c[0]) and c[3][0] in '234' and c[0] not in v_dogovore:
+        beda.append(f'contract: код {c[0]} закрывает заслонку, а в договоре его нет')
 for f in SHEMY:
     t = re.sub(r'<[^>]*>', ' ', chitat(f))
     beda += [f'{f}: прежнее слово «{w}»' for w, r in OSNOVY.items() if r and re.search(r'(?<!\w)' + r, t, re.I)]
