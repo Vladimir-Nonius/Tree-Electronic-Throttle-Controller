@@ -77,7 +77,8 @@ impl SetpointGenerator {
     fn apply_limits(&mut self, request: f32, measured: &Measured, previous: &Previous) -> f32 {
         let level_limit = self.level_limit.update(previous.reaction_level, self.setpoint_pct, self.main_request_pct);
         let position = measured.throttle.pct.filter(|_| measured.throttle.valid);
-        let bridge_limit = self.bridge_limit.update(previous.bridge_off_ms, position, self.main_request_pct);
+        let grip_now = measured.grip.measured_now.then_some(self.main_request_pct);
+        let bridge_limit = self.bridge_limit.update(previous.bridge_off_ms, position, grip_now);
         request.min(level_limit.unwrap_or(SETPOINT_MAX_PCT)).min(bridge_limit.unwrap_or(SETPOINT_MAX_PCT))
     }
 
@@ -161,11 +162,13 @@ struct BridgeLimit {
 impl BridgeLimit {
     /// Пока мост отключён дольше 50 мс, предел следует за заслонкой. Мост включили: предел застыл (SETP-08, SETP-09).
     /// Снимает его только водитель: уменьшает запрос до предела или отпускает ручку (SETP-18).
-    fn update(&mut self, bridge_off_ms: u32, position: Option<f32>, main_request_pct: f32) -> Option<f32> {
+    /// `grip_now`: запрос по показанию этого цикла. Нет показания, значит неизвестно, отпущена ли ручка (SETP-20).
+    fn update(&mut self, bridge_off_ms: u32, position: Option<f32>, grip_now: Option<f32>) -> Option<f32> {
         if bridge_off_ms > BRIDGE_OFF_MAX_MS {
             self.limit_pct = Some(position.unwrap_or(0.0).max(0.0));
         } else {
-            self.limit_pct = self.limit_pct.filter(|limit| main_request_pct > limit.max(GRIP_ZERO_TOLERANCE_PCT));
+            let released = |limit: f32| grip_now.is_some_and(|request| request <= limit.max(GRIP_ZERO_TOLERANCE_PCT));
+            self.limit_pct = self.limit_pct.filter(|limit| !released(*limit));
         }
         self.limit_pct
     }
@@ -294,21 +297,22 @@ mod tests {
     #[test]
     fn thrust_returns_only_by_driver() {
         let mut limit = BridgeLimit { limit_pct: None };
-        assert_eq!(limit.update(50, Some(40.0), 60.0), None);
-        assert_eq!(limit.update(51, Some(40.0), 60.0), Some(40.0));
-        assert_eq!(limit.update(52, Some(20.0), 60.0), Some(20.0));
-        assert_eq!(limit.update(0, Some(18.0), 60.0), Some(20.0));
-        assert_eq!(limit.update(0, Some(18.0), 20.0), None);
-        assert_eq!(limit.update(0, Some(18.0), 60.0), None);
+        assert_eq!(limit.update(50, Some(40.0), Some(60.0)), None);
+        assert_eq!(limit.update(51, Some(40.0), Some(60.0)), Some(40.0));
+        assert_eq!(limit.update(52, Some(20.0), Some(60.0)), Some(20.0));
+        assert_eq!(limit.update(0, Some(18.0), Some(60.0)), Some(20.0));
+        assert_eq!(limit.update(0, Some(18.0), None), Some(20.0)); // показания ручки нет: предел остаётся
+        assert_eq!(limit.update(0, Some(18.0), Some(20.0)), None);
+        assert_eq!(limit.update(0, Some(18.0), Some(60.0)), None);
     }
 
     /// Заслонка закрылась до 0 %: предел 0 %, снимает его ручка не больше 5 %. Нет положения: предел тоже 0 %.
     #[test]
     fn closed_throttle_limit_released_at_tolerance() {
         let mut limit = BridgeLimit { limit_pct: None };
-        assert_eq!(limit.update(500, None, 60.0), Some(0.0));
-        assert_eq!(limit.update(0, Some(0.0), 5.1), Some(0.0));
-        assert_eq!(limit.update(0, Some(0.0), 5.0), None);
+        assert_eq!(limit.update(500, None, Some(60.0)), Some(0.0));
+        assert_eq!(limit.update(0, Some(0.0), Some(5.1)), Some(0.0));
+        assert_eq!(limit.update(0, Some(0.0), Some(5.0)), None);
     }
 
     /// Последняя добавка 4 %, связь пропала: через 1 с 7 %, через 2 с 10 %. Вернулась: через 1 с 5 %, через 2 с 0 %.

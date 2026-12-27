@@ -15,6 +15,7 @@ pub struct Measurement {
     grip: Axis,
     grip_zero: GripZero,
     grip_stuck: GripStuck,
+    supplies: SupplyCorrections,
     ignition_off_ms: u32,
 }
 
@@ -26,6 +27,7 @@ impl Measurement {
             grip: Axis::new(),
             grip_zero: GripZero::from_profile(),
             grip_stuck: GripStuck::new(),
+            supplies: SupplyCorrections::new(),
             ignition_off_ms: 0,
         }
     }
@@ -43,6 +45,7 @@ impl Measurement {
         if let Some(sensor) = previous.start_check_result.faulty_sensor {
             self.throttle.exclude(sensor); // MEAS-18
         }
+        self.supplies.update(inputs);
         let throttle = self.measure_throttle(inputs);
         let grip = self.measure_grip(inputs);
         let ecu_fresh = inputs.ecu_age_ms <= CAN_TIMEOUT_MS; // MEAS-16
@@ -72,14 +75,14 @@ impl Measurement {
     /// Положение заслонки по двум датчикам (MEAS-01, MEAS-04, MEAS-09).
     fn measure_throttle(&mut self, inputs: &Inputs) -> AxisReading {
         let profile = &inputs.throttle_profile;
-        let position_1 = position_pct(inputs.throttle_raw_1, inputs.throttle_supply_v, &profile.sensor_1);
-        let position_2 = position_pct(inputs.throttle_raw_2, inputs.throttle_supply_v, &profile.sensor_2);
+        let position_1 = position_pct(inputs.throttle_raw_1, self.supplies.throttle, &profile.sensor_1);
+        let position_2 = position_pct(inputs.throttle_raw_2, self.supplies.throttle, &profile.sensor_2);
         self.throttle.step(main_first(profile, position_1, position_2), &THROTTLE_RULES)
     }
 
     /// Положение ручки по двум датчикам, от принятого нуля (MEAS-08, MEAS-13, MEAS-19, MEAS-23).
     fn measure_grip(&mut self, inputs: &Inputs) -> AxisReading {
-        let from_profile = self.grip.step(grip_positions(inputs), &GRIP_RULES);
+        let from_profile = self.grip.step(grip_positions(inputs, &self.supplies), &GRIP_RULES);
         self.grip_zero.update(&from_profile, self.grip.sensors_agree(&from_profile));
         let reading = self.grip_zero.apply(&from_profile);
         if let Some(sensor) = self.grip_stuck.update(&reading) {
@@ -102,13 +105,14 @@ impl Measurement {
         to.u32(self.ignition_off_ms);
     }
 
-    /// Восстановить после сброса (STRT-05). Движения залипшей ручки считаем заново.
+    /// Восстановить после сброса (STRT-05). Движения залипшей ручки и поправки на питание определяем заново.
     pub fn load(from: &mut Reader) -> Option<Self> {
         Some(Self {
             throttle: Axis::load(from)?,
             grip: Axis::load(from)?,
             grip_zero: GripZero::load(from)?,
             grip_stuck: GripStuck::new(),
+            supplies: SupplyCorrections::new(),
             ignition_off_ms: from.u32()?,
         })
     }
@@ -117,7 +121,7 @@ impl Measurement {
 // ---------------------------------------------------------------- положение по одному датчику
 
 /// Положение, % хода, по показанию и двум упорам из паспорта (MEAS-01, MEAS-02, MEAS-03).
-fn position_pct(raw: u16, sensor_supply_v: f32, ends: &SensorEnds) -> Option<f32> {
+fn position_pct(raw: u16, supply_correction: f32, ends: &SensorEnds) -> Option<f32> {
     let reading = f32::from(raw);
     if !(RAW_MIN_SHARE * RAW_FULL_SCALE..=RAW_MAX_SHARE * RAW_FULL_SCALE).contains(&reading) {
         return None;
@@ -127,25 +131,46 @@ fn position_pct(raw: u16, sensor_supply_v: f32, ends: &SensorEnds) -> Option<f32
     }
     let closed = f32::from(ends.closed_raw);
     let travel = f32::from(ends.open_raw) - closed;
-    Some((reading * supply_correction(sensor_supply_v) - closed) / travel * 100.0)
+    Some((reading * supply_correction - closed) / travel * 100.0)
 }
 
-/// Поправка на питание датчика. Если питание вне пределов, показание не изменяем (MEAS-02, MEAS-17).
-fn supply_correction(sensor_supply_v: f32) -> f32 {
+/// Поправки на питание датчиков: показание умножают на них (MEAS-02).
+#[derive(Clone, Copy, Debug)]
+struct SupplyCorrections {
+    throttle: f32,
+    grip_1: f32,
+    grip_2: f32,
+}
+
+impl SupplyCorrections {
+    /// Исправного питания ещё не было: показание не изменяем.
+    const fn new() -> Self {
+        Self { throttle: 1.0, grip_1: 1.0, grip_2: 1.0 }
+    }
+
+    fn update(&mut self, inputs: &Inputs) {
+        self.throttle = supply_correction(inputs.throttle_supply_v, self.throttle);
+        self.grip_1 = supply_correction(inputs.grip_supply_1_v, self.grip_1);
+        self.grip_2 = supply_correction(inputs.grip_supply_2_v, self.grip_2);
+    }
+}
+
+/// Поправка на питание датчика. Вне пределов остаётся прежняя: на границе положение не прыгает (MEAS-02, MEAS-17).
+fn supply_correction(sensor_supply_v: f32, last: f32) -> f32 {
     if (SENSOR_SUPPLY_MIN_V..=SENSOR_SUPPLY_MAX_V).contains(&sensor_supply_v) {
         SENSOR_SUPPLY_NOMINAL_V / sensor_supply_v
     } else {
-        1.0
+        last
     }
 }
 
 /// Положения ручки по двум датчикам. Без исправного паспорта оба недостоверны (MEAS-19).
-fn grip_positions(inputs: &Inputs) -> SensorPair {
+fn grip_positions(inputs: &Inputs, supplies: &SupplyCorrections) -> SensorPair {
     let profile_usable = matches!(inputs.grip_profile_status, ProfileStatus::Ok | ProfileStatus::OneCopyDamaged);
     match &inputs.grip_profile {
         Some(profile) if profile_usable => {
-            let position_1 = position_pct(inputs.grip_raw_1, inputs.grip_supply_1_v, &profile.sensor_1);
-            let position_2 = position_pct(inputs.grip_raw_2, inputs.grip_supply_2_v, &profile.sensor_2);
+            let position_1 = position_pct(inputs.grip_raw_1, supplies.grip_1, &profile.sensor_1);
+            let position_2 = position_pct(inputs.grip_raw_2, supplies.grip_2, &profile.sensor_2);
             main_first(profile, position_1, position_2)
         }
         _ => SensorPair { main: None, backup: None },
@@ -278,15 +303,15 @@ impl Axis {
         let main = self.main.check(positions.main, rules.step_max_pct);
         let backup = self.backup.check(positions.backup, rules.step_max_pct);
         self.check_agreement(main, backup, rules.mismatch_pct);
-        if let Some(position) = self.choose(main, backup, rules.safe_side) {
-            self.last_valid_pct = Some(position);
-        }
+        let chosen = self.choose(main, backup, rules.safe_side);
+        self.last_valid_pct = chosen.or(self.last_valid_pct);
         let any_sensor_left = !(self.main.excluded && self.backup.excluded);
         AxisReading {
             main_pct: main,
             backup_pct: backup,
             pct: self.last_valid_pct,
             valid: any_sensor_left && self.last_valid_pct.is_some(),
+            measured_now: chosen.is_some(),
         }
     }
 
@@ -467,6 +492,7 @@ impl GripZero {
             backup_pct: from_profile.backup_pct.map(shift),
             pct: from_profile.pct.map(shift),
             valid: from_profile.valid,
+            measured_now: from_profile.measured_now,
         }
     }
 
@@ -575,34 +601,35 @@ mod tests {
     }
 
     fn reading(main: f32, backup: f32) -> AxisReading {
-        AxisReading { main_pct: Some(main), backup_pct: Some(backup), pct: Some(main), valid: true }
+        AxisReading { main_pct: Some(main), backup_pct: Some(backup), pct: Some(main), valid: true, measured_now: true }
     }
 
     /// Показания 10 000 и 50 000 на упорах: 30 000 это 50 %. Датчик с обратным ходом считается так же.
     #[test]
     fn position_between_stops() {
-        assert_eq!(position_pct(30_000, 5.0, &ENDS), Some(50.0));
+        assert_eq!(position_pct(30_000, 1.0, &ENDS), Some(50.0));
         let reversed = SensorEnds { closed_raw: 50_000, open_raw: 10_000 };
-        assert_eq!(position_pct(40_000, 5.0, &reversed), Some(25.0));
-        assert_eq!(position_pct(30_000, 5.0, &SensorEnds { closed_raw: 5, open_raw: 5 }), None);
+        assert_eq!(position_pct(40_000, 1.0, &reversed), Some(25.0));
+        assert_eq!(position_pct(30_000, 1.0, &SensorEnds { closed_raw: 5, open_raw: 5 }), None);
     }
 
-    /// Питание 4,8 В уменьшило показание до 28 800: поправка возвращает 50 %. Питание 4,0 В вне пределов, поправки нет.
+    /// Питание 4,8 В уменьшило показание до 28 800: поправка возвращает 50 %. Питание 4,0 В вне пределов: поправка прежняя.
     #[test]
     fn position_corrected_by_supply() {
-        let corrected = position_pct(28_800, 4.8, &ENDS).unwrap();
+        let correction = supply_correction(4.8, 1.0);
+        let corrected = position_pct(28_800, correction, &ENDS).unwrap();
         assert!((corrected - 50.0).abs() < 0.01);
-        assert_eq!(position_pct(30_000, 4.0, &ENDS), Some(50.0));
-        assert_eq!(position_pct(30_000, f32::NAN, &ENDS), Some(50.0));
+        assert_eq!(supply_correction(4.0, correction), correction);
+        assert_eq!(supply_correction(f32::NAN, 1.0), 1.0);
     }
 
     /// Пределы показания: 2 % и 98 % шкалы, то есть 1311 и 64 224.
     #[test]
     fn raw_limits() {
-        assert_eq!(position_pct(1_310, 5.0, &ENDS), None);
-        assert!(position_pct(1_311, 5.0, &ENDS).is_some());
-        assert!(position_pct(64_224, 5.0, &ENDS).is_some());
-        assert_eq!(position_pct(64_225, 5.0, &ENDS), None);
+        assert_eq!(position_pct(1_310, 1.0, &ENDS), None);
+        assert!(position_pct(1_311, 1.0, &ENDS).is_some());
+        assert!(position_pct(64_224, 1.0, &ENDS).is_some());
+        assert_eq!(position_pct(64_225, 1.0, &ENDS), None);
     }
 
     /// Скачок на 20 % невозможен за 1 и 2 цикла, а за 3 цикла возможен: 3 × 8 = 24 %.

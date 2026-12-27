@@ -537,6 +537,21 @@ fn oscillation_closes_throttle() {
     assert!(bike.codes().contains(&37));
 }
 
+/// Договор: на неровной дороге ручка дрожит вместе с рукой 15…30 раз в секунду. Заслонка исправна, газ не закрываем.
+#[test]
+fn shaking_hand_is_not_oscillation() {
+    for half_period_ms in 17..=33 {
+        let mut bike = Bike::riding_at(40.0);
+        bike.jammed = true; // положение задаём сами: заслонка повторяет ручку на 19 мс позже
+        for ms in 100..3000u32 {
+            let shaken = |ms: u32| if (ms / half_period_ms).is_multiple_of(2) { 37.0 } else { 43.0 };
+            (bike.grip, bike.throttle) = (shaken(ms), shaken(ms - 19));
+            bike.tick();
+        }
+        assert_eq!((bike.last.reaction_level, bike.codes()), (0, vec![]), "{half_period_ms} мс");
+    }
+}
+
 // ---------------------------------------------------------------- мост и напряжение
 
 /// Договор: перегрев. Мост включается снова через 500 мс сколько угодно раз, тягу возвращает водитель.
@@ -622,6 +637,18 @@ fn sensor_supply_sag_is_limp() {
     assert!(bike.last.bridge.is_on());
 }
 
+/// MEAS-02: питание датчиков прыгает через границу 4,5 В. Уровень 1, заслонку не закрываем.
+#[test]
+fn sensor_supply_at_the_limit_is_limp() {
+    let mut bike = Bike::riding_at(28.0);
+    for ms in 0..3000 {
+        bike.inputs.throttle_supply_v = if ms / 3 % 2 == 0 { 4.45 } else { 4.55 };
+        bike.tick();
+        assert!(bike.last.bridge.is_on() && bike.last.reaction_level <= 1, "{ms} {:?}", bike.codes());
+    }
+    assert!(bike.codes().contains(&24));
+}
+
 // ---------------------------------------------------------------- сброс и связь
 
 /// STRT-04, SETP-09: сброс с сохранённым состоянием. Газ возвращается сразу, сколько бы сбросов ни было.
@@ -676,6 +703,24 @@ fn reset_without_state() {
     bike.grip = 60.0;
     bike.run(300);
     assert!((bike.throttle - 60.0).abs() < 1.0);
+}
+
+/// SETP-20: состояние потеряно, основной датчик ручки мёртв. Пока ручку не измерили, она не считается отпущенной.
+/// Допуск 1,25 %: столько заслонка проходит за такт, в котором мост включают.
+#[test]
+fn unmeasured_grip_is_not_released() {
+    let mut bike = Bike::riding_at(25.0);
+    bike.grip_sensors[0] = Broken::Open;
+    bike.run(100);
+    bike.reset(false);
+    let held = bike.throttle;
+    bike.run(1000);
+    assert!(bike.throttle <= held + 1.25, "{held} -> {}", bike.throttle);
+    bike.grip = 0.0;
+    bike.run(200);
+    bike.grip = 25.0;
+    bike.run(300);
+    assert!((bike.throttle - 25.0).abs() < 1.0);
 }
 
 /// Закреплённые уровни переживают сброс: 1, 2 и 4.

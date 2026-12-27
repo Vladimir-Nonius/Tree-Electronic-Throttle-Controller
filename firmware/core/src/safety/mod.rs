@@ -134,12 +134,14 @@ pub struct Inputs {
 /// `main_pct` и `backup_pct`: положение по основному и по аварийному датчику. `None` означает «недостоверно в этом цикле».
 /// `pct`: положение оси, последнее достоверное. `None` означает, что достоверного положения ещё не было.
 /// `valid`: можно ли верить `pct`.
+/// `measured_now`: `pct` получено по показанию этого цикла, а не осталось от прошлого.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AxisReading {
     pub main_pct: Option<f32>,
     pub backup_pct: Option<f32>,
     pub pct: Option<f32>,
     pub valid: bool,
+    pub measured_now: bool,
 }
 
 impl AxisReading {

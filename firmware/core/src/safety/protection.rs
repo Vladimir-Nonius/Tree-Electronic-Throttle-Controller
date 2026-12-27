@@ -225,8 +225,8 @@ impl Observer {
         let measured = inputs.measured;
         self.setpoints.push(inputs.setpoint.setpoint_pct);
         self.grips.push(measured.grip.pct.unwrap_or(0.0).max(0.0));
-        self.small_swings.update(&measured.throttle, inputs.cycle);
-        self.large_swings.update(&measured.throttle, inputs.cycle);
+        self.small_swings.update(&measured.throttle, inputs.setpoint.setpoint_pct, inputs.cycle);
+        self.large_swings.update(&measured.throttle, inputs.setpoint.setpoint_pct, inputs.cycle);
         self.retry.update(bridge_status(measured), bridge_was_on);
     }
 
@@ -369,10 +369,10 @@ impl LagWindow {
 
 // ---------------------------------------------------------------- колебания
 
-/// Сколько последних изменений направления нужно помнить: на одно больше допустимого.
-const TURNS_KEPT: usize = OSCILLATION_COUNT as usize + 1;
+/// Сколько последних изменений направления помним: допустимые и ещё столько же дважды на дрожание самой ручки.
+const TURNS_KEPT: usize = OSCILLATION_COUNT as usize * 3;
 
-/// Изменения направления одного датчика с заданным размахом (коды 35, 37).
+/// Изменения направления одной величины с заданным размахом (коды 35, 37).
 #[derive(Clone, Copy, Debug)]
 struct Swings {
     min_swing_pct: f32,
@@ -407,26 +407,28 @@ impl Swings {
         }
     }
 
-    /// За окно направление изменилось больше `oscillation_count` раз: самое старое из 15 изменений ещё в окне.
-    fn too_many(&self, cycle: u32) -> bool {
-        let oldest = self.turns.last().copied().flatten();
-        oldest.is_some_and(|turn| cycle.wrapping_sub(turn) < OSCILLATION_WINDOW_MS)
+    /// Сколько раз направление изменилось за окно.
+    fn turns_in_window(&self, cycle: u32) -> usize {
+        self.turns.iter().flatten().filter(|turn| cycle.wrapping_sub(**turn) < OSCILLATION_WINDOW_MS).count()
     }
 }
 
-/// Колебания по двум датчикам заслонки.
+/// Колебания по двум датчикам заслонки. Изменения направления задания вычитаем: дрожит рука, а заслонка исправна.
 #[derive(Clone, Copy, Debug)]
 struct AxisSwings {
     main: Swings,
     backup: Swings,
+    setpoint: Swings,
 }
 
 impl AxisSwings {
     const fn new(min_swing_pct: f32) -> Self {
-        Self { main: Swings::new(min_swing_pct), backup: Swings::new(min_swing_pct) }
+        let still = Swings::new(min_swing_pct);
+        Self { main: still, backup: still, setpoint: still }
     }
 
-    fn update(&mut self, throttle: &AxisReading, cycle: u32) {
+    fn update(&mut self, throttle: &AxisReading, setpoint_pct: f32, cycle: u32) {
+        self.setpoint.update(setpoint_pct, cycle);
         if let Some(position) = throttle.main_pct {
             self.main.update(position, cycle);
         }
@@ -437,8 +439,9 @@ impl AxisSwings {
 
     /// Условие должно выполниться по каждому достоверному датчику.
     fn too_many(&self, throttle: &AxisReading, cycle: u32) -> bool {
-        let main_calm = throttle.main_pct.is_some() && !self.main.too_many(cycle);
-        let backup_calm = throttle.backup_pct.is_some() && !self.backup.too_many(cycle);
+        let allowed = self.setpoint.turns_in_window(cycle).saturating_add(OSCILLATION_COUNT as usize);
+        let main_calm = throttle.main_pct.is_some() && self.main.turns_in_window(cycle) <= allowed;
+        let backup_calm = throttle.backup_pct.is_some() && self.backup.turns_in_window(cycle) <= allowed;
         !both_sensors_lost(throttle) && !main_calm && !backup_calm
     }
 }
