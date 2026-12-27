@@ -19,7 +19,8 @@ GLAVY = [
     ('variables', 'variables.ru.md', 'все имена, символы и числа'),
     ('faults', 'faults.ru.md', 'что проверяет защита и что она делает'),
     ('requirements', 'requirements.ru.md', 'что обязан делать контроллер, по номерам'),
-    ('regulator', 'regulator.ru.md', 'как контроллер ведёт заслонку за ручкой'),
+    ('control', 'control.ru.md', 'какой режим действует и какое напряжение подать'),
+    ('regulator', 'regulator.ru.md', 'как регулятор ведёт заслонку за заданием'),
     ('calibration', 'calibration.ru.md', 'как контроллер сам измеряет параметры заслонки'),
     ('decisions', 'decisions.ru.md', 'проблема, варианты, решение, проверка'),
     ('pravila', '../PRAVILA.md', 'порядок внесения изменений в проект'),
@@ -57,7 +58,7 @@ const novyy = () => {
   l.insertAdjacentHTML('beforeend', `<div class="niz"><span>${niz}</span><span>${nomer}</span></div>`);
   return t;
 };
-const zagolovok = e => e && /^H\\d$/.test(e.tagName);
+const zagolovok = e => e && (/^H\\d$/.test(e.tagName) || (e.tagName === 'P' && e.children.length === 1 && e.firstChild.tagName === 'B' && e.firstChild === e.lastChild));
 for (const glava of [...document.querySelectorAll('section')]) {
   let t = novyy();
   for (let blok of [...glava.children]) {
