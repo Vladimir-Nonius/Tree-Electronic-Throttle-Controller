@@ -364,7 +364,19 @@
 | **Калибровка заслонки** | запрос человека, двигатель неподвижен. Запрос снимает закреплённый уровень | показания датчиков | новым физическим паспортом, затем отключением |
 | **Калибровка ручки газа** | запрос человека, двигатель неподвижен. Мост отключён | показания датчиков ручки | новым паспортом ручки, затем отключением |
 
+**Очередь.** Если выполнены условия нескольких режимов, действует первый из них:
+
+1. отключено;
+2. закрытие без обратной связи;
+3. калибровка;
+4. стартовая проверка, пока она не закончена;
+5. принудительное закрытие;
+6. штатный режим.
+
+Из режима «отключено» выводит только новое событие старта или запрос калибровки. Команда «стоп» включает этот режим из любого другого. Она есть только в сборке для стенда: кнопка KEY на плате или команда по USB. На мотоцикле такой кнопки нет, мотор отключают ключом зажигания.
+
 - Если положение заслонки недостоверно, управление использует последнее достоверное. Через допустимое время защита назначает уровень 3.
+- Каждый режим передаёт защите напряжение. Формулы содержит глава [«Регулятор»](regulator.ru.md#напряжение-в-остальных-режимах).
 - При закрытии без обратной связи управление уменьшает напряжение по физическому паспорту так, чтобы пружина закрыла заслонку плавно. В конце мост отключается, и пружина закрывает её в любом случае.
 - Калибровку заслонки и открытие заслонки в стартовой проверке разрешает только неподвижный двигатель. Если обороты больше `calibration_max_rpm` или недостоверны, заслонка не открывается.
 - Если обороты появились во время калибровки, защита отключает мост. Управление прекращает калибровку.
@@ -672,7 +684,7 @@
 |---|---|---|
 | измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `ecu_age_ms`, `spring_reference_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile`, `start_check_result`, `stop_probe_result` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `sensors_ready`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `throttle_profile_status`, `grip_profile_status` |
 | формирование задания | `grip_pct`, `grip_valid`, `position_pct`, `engine_rpm`, `engine_rpm_valid`, `bridge_off_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level`, `fault_codes` | `setpoint_pct`, `flow_mark_2` |
-| управление | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `supply_v`, `sensors_ready`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
+| управление | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `supply_v`, `supply_valid`, `throttle_supply_v`, `bridge_status`, `sensors_ready`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
 | защита | `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `setpoint_pct`, `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `human_command`, `mode`, `start_check_result`, `gain_at_limit`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `throttle_profile_status`, `grip_profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `reset_count`, `cycle_late_count`, `monitor_question`, `comm_status` | `bridge_command`, `reaction_level`, `fault_codes`, `bridge_off_ms`, `rpm_limit_request`, `stop_probe_result`, `monitor_answer` |
 | индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | `comm_status`, лампа, светодиод, сообщения, запись прогона |
 
