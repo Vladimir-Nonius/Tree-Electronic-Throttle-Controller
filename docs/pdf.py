@@ -17,6 +17,7 @@ GLAVY = [
     ('glossary', 'glossary.ru.md', 'одно слово, одно значение'),
     ('variables', 'variables.ru.md', 'все имена, символы и числа'),
     ('faults', 'faults.ru.md', 'что проверяет защита и что она делает'),
+    ('requirements', 'requirements.ru.md', 'что обязан делать контроллер, по номерам'),
     ('regulator', 'regulator.ru.md', 'как контроллер ведёт заслонку за ручкой'),
     ('calibration', 'calibration.ru.md', 'как контроллер сам измеряет параметры заслонки'),
     ('decisions', 'decisions.ru.md', 'проблема, варианты, решение, проверка'),
