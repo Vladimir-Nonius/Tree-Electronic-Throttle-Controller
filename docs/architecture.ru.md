@@ -15,7 +15,7 @@
 | Нет: неизвестно, чего хочет водитель, или заслонка не подчиняется | закрываем заслонку |
 
 - Для каждой неисправности с уровнем 2, 3 или 4 таблица неисправностей объясняет, чем опасно продолжать движение. Если объяснения нет, уровень снижают.
-- Уровень 0 водителю не показывают, его видно только в журнале неисправностей контроллера.
+- Уровень 0 водителю не показывают, его видно в журнале неисправностей контроллера и на компьютере.
 - Выключение и включение зажигания снимает любой уровень. Если неисправность исчезла, мотоцикл едет как обычно.
 
 ## Главный принцип
@@ -327,11 +327,37 @@
 
 ### Если заслонка открыта больше задания
 
-**Предварительно.** Мотор и пружина вместе закрывают заслонку сильнее, чем одна пружина. Поэтому мост отключают в последнюю очередь:
+Мотор и пружина вместе закрывают заслонку сильнее, чем одна пружина. Поэтому мост отключают в последнюю очередь:
 
 1. Управление закрывает заслонку с наибольшим разрешённым током.
 2. Если заслонка закрылась, движение продолжается с пределом `limp_setpoint_max_pct`.
 3. Если заслонка не закрылась, защита отключает мост: возможно, заслонку удерживает он сам. Одновременно защита просит ЭБУ ограничить обороты.
+
+## Индикация и связь
+
+Функция передаёт данные по USB и CAN, управляет лампой водителя и светодиодом платы. На движение заслонки она не влияет.
+
+### Ошибки связи
+
+Функция сообщает защите состояние каждой линии связи в `comm_status`. Защита учитывает его в следующем цикле, записывает код и назначает уровень по таблице неисправностей.
+
+| линия | что считают неисправностью | уровень |
+|---|---|---|
+| USB | компьютер подключён, но данные потеряны или не приняты за `usb_timeout_ms` | 0 |
+| CAN | ЭБУ не отвечает дольше допустимого времени | 0 |
+
+- Отключённый кабель USB не является неисправностью.
+- Ошибка связи никогда не закрывает заслонку и не задерживает цикл управления.
+- Если по линии приходили запросы, измерение считает их недостоверными.
+
+### Что видит человек
+
+| устройство | для кого | что показывает |
+|---|---|---|
+| лампа водителя | водитель | уровни реакции 1, 2, 3 и 4 |
+| светодиод платы | разработчик | режим работы, а при ошибке USB сигнал SOS азбукой Морзе: `· · · — — — · · ·` |
+
+Сигнал SOS повторяется, пока ошибка не исчезнет. Длительность точки равна `morse_dot_ms`, тире втрое длиннее. Светодиод нужен потому, что при ошибке USB сообщение на компьютер может не дойти.
 
 ## Контроль процессора
 
@@ -424,8 +450,8 @@
 | измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `position_pct`, `position_valid`, `position_1_pct`, `position_2_pct`, `position_1_valid`, `position_2_valid`, `grip_pct`, `grip_valid`, `grip_1_pct`, `grip_2_pct`, `grip_1_valid`, `grip_2_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `profile_status` |
 | формирование задания | `grip_pct`, `grip_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level`, `fault_codes` | `setpoint_pct`, `flow_mark_2` |
 | управление | `throttle_raw_1`, `throttle_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `reaction_level` | `motor_voltage_v`, `bridge_off_request`, `mode`, `new_profile`, `flow_mark_3` |
-| защита | `position_pct`, `position_valid`, `position_1_pct`, `position_2_pct`, `position_1_valid`, `position_2_valid`, `grip_pct`, `grip_valid`, `grip_1_pct`, `grip_2_pct`, `grip_1_valid`, `grip_2_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `setpoint_pct`, `motor_voltage_v`, `bridge_off_request`, `mode`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `monitor_question` | `bridge_command`, `reaction_level`, `fault_codes`, `rpm_limit_request`, `monitor_answer` |
-| индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | сигнал лампы, сообщения, запись прогона |
+| защита | `position_pct`, `position_valid`, `position_1_pct`, `position_2_pct`, `position_1_valid`, `position_2_valid`, `grip_pct`, `grip_valid`, `grip_1_pct`, `grip_2_pct`, `grip_1_valid`, `grip_2_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `setpoint_pct`, `motor_voltage_v`, `bridge_off_request`, `mode`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `monitor_question`, `comm_status` | `bridge_command`, `reaction_level`, `fault_codes`, `rpm_limit_request`, `monitor_answer` |
+| индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | `comm_status`, лампа, светодиод, сообщения, запись прогона |
 
 Показания `throttle_raw_1` и `throttle_raw_2` управление использует только в калибровке заслонки: физического паспорта ещё нет. В этом режиме признак датчика означает, что показание лежит в допустимом диапазоне.
 
@@ -457,7 +483,7 @@
 
 ## Ядро и слой платы
 
-Ядро не зависит от процессора и платы. Слой платы предоставляет ядру ровно шесть функций:
+Ядро не зависит от процессора и платы. Слой платы предоставляет ядру ровно семь функций:
 
 1. Сообщает о начале цикла управления.
 2. Передаёт показания датчиков, усреднённые за цикл, их питание, состояние моста, напряжение сети, вид старта, зажигание, команды человека и данные ЭБУ.
@@ -465,6 +491,7 @@
 4. Читает и записывает энергонезависимую память.
 5. Сообщает время.
 6. Передаёт защите вопрос аппаратного контроля и отправляет её ответ. На стенде перезапускает watchdog, если ответ верный.
+7. Передаёт и принимает данные по USB и CAN, включает лампу водителя и светодиод платы.
 
 Для новой платы пишут новый слой с теми же функциями. Ядро не изменяют. Поэтому ядро одинаково на стенде, на мотоцикле и на компьютере.
 
