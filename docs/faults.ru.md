@@ -121,6 +121,21 @@
 | 81 | обороты больше `calibration_max_rpm` во время калибровки | сразу | 0 | нет | да | К Р | сразу |
 | 82 | результат калибровки не принят, действует прежний паспорт | сразу | 0 | нет | нет | К | сразу |
 
+## Имена в программе
+
+В программе неисправность имеет имя, а не номер. Имя состоит из группы и названия: код 31 это `Motion(OpenTooFar)`. Номер кода стоит только в таблице, его видит человек.
+
+| группа | что проверяет | коды и имена |
+|---|---|---|
+| `Grip` | ручка газа | 11 `OneSensorLost`, 12 `SensorsDisagree`, 13 `BothSensorsLost`, 14 `SupplyOutOfRange`, 15 `OpenAtStart` |
+| `Throttle` | датчики заслонки | 21 `OneSensorLost`, 22 `SensorsDisagree`, 23 `BothSensorsLost`, 24 `SupplyOutOfRange`, 25 `WrongAtStop` |
+| `Motion` | движение заслонки | 31 `OpenTooFar`, 32 `OpenTooFarTooLong`, 33 `SetpointAboveGrip`, 34 `BelowSetpoint`, 35 `SmallOscillation`, 36 `GainAtLimit`, 37 `LargeOscillation` |
+| `Bridge` | мост и сеть | 41 `Overheat`, 42 `Short`, 43 `TooManyShorts`, 44 `SupplyTooLow`, 45 `SupplyBelowRequest`, 46 `Undervoltage`, 47 `MotorOpen` |
+| `Start` | паспорт и стартовая проверка | 51 `ProfileMissing`, 52 `ProfileCopyDamaged`, 53 `ThrottleProfileLost`, 54 `GripProfileLost`, 55 `TravelOrStops`, 56 `MotorFailed`, 57 `SpringSlow` |
+| `Program` | процессор и программа | 61 `Reset`, 62 `TooManyResets`, 63 `VoltageNotNumber`, 64 `FlowMarkMissing`, 65 `CycleLate`, 66 `ProgramDamaged` |
+| `Link` | связь | 71 `EcuDataOld`, 72 `UsbDataLost` |
+| `Calibration` | калибровка | 81 `EngineRunning`, 82 `ResultRejected` |
+
 ## Как вызвать каждую неисправность
 
 Неисправность, которую нельзя вызвать, в программу не добавляют.
