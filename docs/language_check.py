@@ -97,6 +97,14 @@ beda += [f'faults: код {k} встречается дважды' for k in sort
 nomera = re.findall(r'^\| ([A-Z]+-\d\d) \| (.*?) \| ', chitat('requirements.ru.md'), re.M)
 beda += [f'requirements: номер {k} встречается дважды' for k in sorted({k for k, _ in nomera if [n for n, _ in nomera].count(k) > 1})]
 beda += [f'requirements: {k} не требование: нет «должен» или «должна»' for k, t in nomera if not re.search(r'долж(?:ен|на|но|ны)', t)]
+# вход и выход каждой функции в требованиях совпадают с реестром
+for f, (vhod, vyhod) in {f: ({n for n, k in svyazi.items() if f in k[0]}, {n for n, k in svyazi.items() if f in k[1]}) for f in FUNKCII}.items():
+    zag = {'индикация': 'Индикация и связь'}.get(f, f[0].upper() + f[1:])
+    razdel = re.split(r'^## \d\. ' + zag + r'$', chitat('requirements.ru.md'), flags=re.M)[1].split('\n## ')[0]
+    est_vhod, est_vyhod = (set(re.findall(r'`(\w+)`', ' '.join(c[2] for c in stroki_tablic(k) if len(c) == 3)))
+                           for k in (razdel.split('**Вход**')[1].split('**Выход**')[0], razdel.split('**Выход**')[1].split('**Задачи**')[0]))
+    beda += [f'requirements: {f}, вход не как в реестре: {n}' for n in sorted(vhod ^ est_vhod)]
+    beda += [f'requirements: {f}, выход не как в реестре: {n}' for n in sorted(vyhod ^ est_vyhod)]
 novye = reestr[reestr.index('## Пределы, назначенные'):reestr.index('## Числа платы')]
 ispolzuyut = chitat('requirements.ru.md') + chitat('faults.ru.md')
 beda += [f'requirements: число {n} назначено, но ни одно требование его не использует'
