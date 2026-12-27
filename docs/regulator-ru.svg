@@ -1,49 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 990" font-family="'Droid Sans','Noto Sans','Liberation Sans',Arial,sans-serif" role="img">
-<title>Регулятор «нажим и стук» на одном листе</title>
-<defs><marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#555"/></marker></defs>
-<rect width="1400" height="990" fill="#fff"/>
-<text x="40" y="46" font-size="29" font-weight="700" fill="#111">Регулятор «нажим и стук»: заслонка повторяет руку</text>
-<text x="40" y="75" font-size="17" fill="#777">такт 1 мс, от ручки до заслонки 19 мс. 23.12.2026, стенд с заслонкой Keihin</text>
-<g stroke-width="2">
-<rect x="40" y="110" width="230" height="120" rx="10" fill="#f6f1e4" stroke="#a8772a"/>
-<rect x="340" y="110" width="330" height="120" rx="10" fill="#eef4f3" stroke="#1b7f78"/>
-<rect x="740" y="110" width="300" height="120" rx="10" fill="#eef4f3" stroke="#1b7f78"/>
-<rect x="1070" y="110" width="300" height="120" rx="10" fill="#f6f1e4" stroke="#a8772a"/>
-<rect x="740" y="300" width="300" height="172" rx="10" fill="#e9f0fb" stroke="#2f5c9e"/>
-<rect x="1070" y="300" width="300" height="172" rx="10" fill="#e9f0fb" stroke="#2f5c9e"/>
-<rect x="40" y="540" width="1330" height="104" rx="10" fill="#1b7f78" stroke="none"/>
-<rect x="40" y="712" width="250" height="120" rx="10" fill="#f3f3f3" stroke="#555"/>
-<rect x="370" y="712" width="300" height="120" rx="10" fill="#f3f3f3" stroke="#555"/>
-<rect x="740" y="712" width="300" height="120" rx="10" fill="#f3f3f3" stroke="#555"/>
-<rect x="40" y="872" width="1330" height="96" rx="10" fill="#fbecec" stroke="#b83c4a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 540" font-family="'Droid Sans','Noto Sans','Liberation Sans',Arial,sans-serif" role="img">
+<title>Регулятор положения заслонки: блоки, сигналы и обратная связь</title>
+<defs>
+<marker id="k" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#33475b"/></marker>
+<marker id="o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#1c5f9e"/></marker>
+<marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#2f7d4f"/></marker>
+</defs>
+<rect width="1010" height="540" fill="#fff"/>
+<rect x="0" y="0" width="1010" height="400" rx="8" fill="#f1f6fb"/><rect x="0" y="408" width="1010" height="132" rx="8" fill="#f4f4f4"/>
+<g font-size="13" font-weight="700"><text x="75" y="388" fill="#1c5f9e">РЕГУЛЯТОР</text><text x="14" y="528" fill="#666">ОСТАЛЬНЫЕ ЧАСТИ КОНТУРА УПРАВЛЕНИЯ</text></g>
+<g fill="#fff" stroke="#1c5f9e" stroke-width="1.5">
+<rect x="15" y="110" width="180" height="78" rx="7"/><rect x="285" y="110" width="150" height="78" rx="7"/>
+<rect x="540" y="44" width="170" height="78" rx="7"/><rect x="540" y="156" width="170" height="78" rx="7"/>
+<rect x="815" y="116" width="180" height="78" rx="7"/><rect x="815" y="266" width="180" height="66" rx="7"/><rect x="285" y="266" width="150" height="66" rx="7"/>
 </g>
-<g stroke="#555" stroke-width="2.4" fill="none" marker-end="url(#s)">
-<path d="M270 170 H338"/><path d="M670 170 H738"/><path d="M505 230 V538"/><path d="M890 230 V298"/><path d="M1000 230 V262 H1190 V298"/>
-<path d="M890 472 V538"/><path d="M1220 472 V538"/><path d="M165 644 V710"/><path d="M290 772 H368"/><path d="M670 772 H738"/><path d="M1040 772 H1200 V646"/>
+<g fill="#eef8f1" stroke="#2f7d4f" stroke-width="1.5"><rect x="815" y="8" width="180" height="68" rx="7"/><rect x="540" y="304" width="170" height="66" rx="7"/></g>
+<g fill="#fff" stroke="#777" stroke-width="1.5"><rect x="15" y="424" width="180" height="60" rx="7"/><rect x="285" y="424" width="150" height="60" rx="7"/><rect x="815" y="424" width="180" height="60" rx="7"/></g>
+<g font-size="15" font-weight="700" fill="#1d2b3a" text-anchor="middle">
+<text x="105" y="142">1. Сглаженное</text><text x="105" y="160">задание</text><text x="360" y="142">3. Выбор</text><text x="360" y="160">состояния</text>
+<text x="625" y="82">4. Слежение</text><text x="625" y="188">5. Импульсная</text><text x="625" y="206">доводка</text>
+<text x="905" y="148">6. Напряжение</text><text x="905" y="166">мотора</text><text x="905" y="294">7. Предел тока</text>
+<text x="360" y="292">2. Ошибка</text><text x="360" y="310">положения</text>
+<text x="905" y="30">8. Адаптация силы</text><text x="905" y="47">мотора</text><text x="625" y="328">9. Адаптация</text><text x="625" y="345">импульса</text>
+<text x="105" y="450">Формирование</text><text x="105" y="468">задания</text><text x="360" y="459">Измерение</text><text x="905" y="459">Разрешение моста</text>
 </g>
-<g font-size="21" font-weight="700">
-<g fill="#a8772a"><text x="58" y="142">Рука</text><text x="1088" y="142">Учёба</text></g>
-<g fill="#1b7f78"><text x="358" y="142">Путь</text><text x="758" y="142">Едем или стоим?</text></g>
-<g fill="#2f5c9e"><text x="758" y="332">Едем: нажим</text><text x="1088" y="332">Стоим: стук</text></g>
-<g fill="#555"><text x="58" y="744">Мост</text><text x="388" y="744">Заслонка</text><text x="758" y="744">Два датчика</text></g>
-<text x="58" y="904" fill="#b83c4a">Защиты: мост выключить, пружина закроет</text>
+<g font-size="12" fill="#5a6b7c" text-anchor="middle">
+<text x="105" y="180">каждую 1 мс</text><text x="360" y="180">каждую 1 мс</text><text x="625" y="102">каждую 1 мс</text><text x="625" y="225">наблюдение 16…64 мс</text><text x="905" y="185">каждую 1 мс</text><text x="905" y="315">каждую 1 мс</text><text x="360" y="326">каждую 1 мс</text><text x="905" y="68">около 1 с</text><text x="625" y="362">после каждого импульса</text>
 </g>
-<g font-size="18" fill="#333">
-<text x="58" y="172">сырая, без фильтра</text><text x="58" y="198">и без люфта</text>
-<text x="358" y="172">три средних подряд по 12 мс</text><text x="358" y="198">x, скорость v, разгон a</text>
-<text x="758" y="172">ушла дальше 0,35 %</text><text x="758" y="198">или быстрее 40 %/с</text>
-<text x="1088" y="172">m: за ~1 с хода</text><text x="1088" y="198">длина стука: за удар</text>
-<text x="758" y="362">0,9 трения по ходу руки</text><text x="758" y="388">+ ошибка / 2,5</text><text x="758" y="414">+ накопленное</text><text x="758" y="440">+ добавка на срыв</text>
-<text x="1088" y="362">посмотрел 16–64 мс</text><text x="1088" y="388">стукнул 1–14 мс, ждёт 12</text><text x="1088" y="414">попал, тихо 0,3 с: спит</text><text x="1088" y="440">разбудит уход на 0,12 %</text>
-<text x="58" y="774">до 95 % борта</text><text x="58" y="800">и не больше 6 А</text>
-<text x="388" y="774">сдвинуть ~1 В, катить ~0,8 В</text><text x="388" y="800">ответ через 2,5 мс</text>
-<text x="758" y="774">сверка каждый такт</text><text x="758" y="800">θ: где она на самом деле</text>
-<text x="58" y="936">обрыв: сразу · разошлись на 2 %: 50 мс · убегает на 5 %: 0,2 с · застряла на 5 %: 0,5 с · качается 14 раз за полсекунды · не число: сразу</text>
+<g fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)">
+<path d="M60 424 V190"/><path d="M195 149 H283"/><path d="M150 188 V299 H283"/>
+<path d="M435 149 H465 V83 H538"/><path d="M435 149 H465 V195 H538"/>
+<path d="M435 299 H505 V103 H538"/><path d="M505 215 H538"/><path d="M505 266 H770 V178 H813"/>
+<path d="M105 110 V24 H775 V132 H813"/>
+<path d="M710 83 H745 V147 H813"/><path d="M710 195 H745 V163 H813"/>
+<path d="M905 194 V264"/><path d="M905 332 V422"/>
 </g>
-<g font-size="16" fill="#555">
-<text x="515" y="400">x, v, a</text><text x="900" y="270">едем</text><text x="1200" y="284">стоим</text><text x="900" y="512">s</text><text x="1230" y="512">s</text><text x="175" y="684">u</text>
-<text x="1052" y="800">ошибка e = путь 2,5 мс назад − θ</text>
+<path d="M815 454 H441" fill="none" stroke="#1c5f9e" stroke-width="5" marker-end="url(#o)"/>
+<path d="M360 424 V338" fill="none" stroke="#1c5f9e" stroke-width="5" marker-end="url(#o)"/>
+<g fill="none" stroke="#2f7d4f" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#a)">
+<path d="M435 437 H480 V337 H538"/><path d="M625 304 V236"/><path d="M880 116 V78"/><path d="M935 76 V114"/>
 </g>
-<text x="705" y="583" font-size="30" font-weight="700" fill="#fff" text-anchor="middle">u = m·( J·a + Dm·v + H(x) + C(θ) + F(x)·s + Kp·e ) + D·v</text>
-<text x="705" y="620" font-size="18" fill="#d7efec" text-anchor="middle">вольты = сила мотора × (разгон + вязкость + пружина + магниты + трение + связь) + ЭДС</text>
+<g font-size="13" fill="#33475b">
+<text x="68" y="360">задание r, %</text><text x="239" y="141" text-anchor="middle">r_f, v_r</text><text x="158" y="250">r_f, v_r</text>
+<text x="440" y="18" text-anchor="middle">r_f, %;  v_r, %/с;  a_r, %/с²</text>
+<text x="471" y="76">d ≠ 0</text><text x="471" y="190">d = 0</text>
+<text x="512" y="260">ошибка e, %</text>
+<text x="749" y="100">s</text><text x="749" y="190">s</text><text x="913" y="236">напряжение, В</text><text x="913" y="380">U, В</text>
+<text x="625" y="444" text-anchor="middle" font-weight="700" fill="#1c5f9e">ОБРАТНАЯ СВЯЗЬ</text><text x="625" y="478" text-anchor="middle" fill="#1c5f9e">мост, мотор, заслонка, датчики</text>
+<text x="350" y="366" text-anchor="end" font-weight="700" fill="#1c5f9e">x, %</text>
+<g fill="#2f7d4f"><text x="488" y="356">x</text><text x="633" y="290">g</text><text x="943" y="98">k_m</text></g>
+</g>
 </svg>

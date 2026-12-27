@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# coding: utf-8
+"""Язык документов: правила 1, 3 и 6 словаря. Код 0: нарушений нет.
+
+1. Прежние слова из столбца «раньше» в документах не встречаются. Обычные слова русского языка перечислены в OBYCHNYE.
+3. Предложение не длиннее 20 слов.
+6. Символ и имя в любой таблице «символ, имя» такие же, как в реестре; каждое `имя_с_единицей` в тексте есть в реестре.
+"""
+import os, re, sys
+
+TUT = os.path.dirname(os.path.abspath(__file__))
+DOKUMENTY = ['plan', 'architecture', 'glossary', 'variables', 'regulator', 'calibration', 'decisions', '../PRAVILA']
+SHEMY = ['architecture-ru.svg', 'regulator-ru.svg']
+SLOV = 20
+# прежние слова, у которых есть обычное значение: машина не отличит, смотрит человек
+OBYCHNYE = {'блок', 'код', 'ход', 'путь', 'место', 'ошибка', 'мотор', 'пружина', 'ручка', 'рука', 'вольты', 'газ', 'паспорт', 'отказ',
+            'журнал', 'эталон', 'сверка', 'первый паспорт', 'проверяет', 'показывает', 'никто', 'лог', 'стол'}
+# основа слова: по ней ловятся все падежи
+OSNOVY = {'мозг': r'мозг(?!ово)', 'борт': r'борт(?!ов)', 'железо': 'желез', 'цель': r'цел(?:ь|и|ью|ей)(?!\w)', 'меряет': 'меря', 'просит': r'просящ',
+          'ведёт': r'ведущ', 'служба ошибок': 'служб', 'калитка': 'калитк', 'учёба': 'уч[её]б', 'можно верить': 'можно верить', 'беда': r'бед(?:а|ы|е|у|ой)(?!\w)',
+          'код ошибки': 'код[а-я]* ошиб', 'ступень': 'ступен', 'журнал ошибок': 'журнал[а-я]* ошиб', 'молчит': 'молчит', 'зашкалило': 'зашкал',
+          'нажим': r'нажим(?!а)', 'едем': r'едем(?!\w)', 'стук': r'стук', 'стоим': r'стоим(?!\w)', 'хромаем': 'хрома', 'мягкая посадка': 'посадк',
+          'посадка вслепую': 'вслепую', 'знакомство': 'знакомств', 'вписано рукой': None, 'такт': r'такт\w{0,3}(?!\w)(?! процессора)',
+          'мёртвое время': 'м[её]ртв', 'вочдог': 'вочдог', 'сторож': r'сторож(?!ев)', 'склад': r'склад(?:е|а|у|ом)?(?!\w)', 'судья': r'судь[яеию](?!\w)',
+          'груша': 'груш', 'что болело': 'болел', 'писатель': 'писател', 'ломатель': 'ломател', 'скважность': 'скважност'}
+# где прежнее слово стоит законно
+MOZHNO = {'decisions': {'вслепую'}, '../PRAVILA': {'вслепую', 'ступен'}}
+
+
+def chitat(f):
+    return open(os.path.join(TUT, f), encoding='utf-8').read()
+
+
+def stroki_tablic(t):
+    return [[c.strip() for c in l.strip().strip('|').split('|')] for l in t.split('\n') if l.startswith('|')]
+
+
+beda = []
+slovar, reestr = chitat('glossary.ru.md'), chitat('variables.ru.md')
+for c in stroki_tablic(slovar):
+    if len(c) == 4 and c[3] not in ('', 'раньше', '---'):
+        beda += [f'словарь: прежнее слово «{w}» никто не ловит' for w in c[3].split(', ') if w not in OBYCHNYE and w not in OSNOVY]
+
+imena, pary = set(re.findall(r'`([a-z][a-z0-9_]*)`', reestr)), {}
+for c in stroki_tablic(reestr):
+    if len(c) >= 4 and '`' in c[1] and c[0] and '`' not in c[0]:
+        for s, n in zip(c[0].split(', '), re.findall(r'`(\w+)`', c[1])):
+            s = re.sub(r'\(x\)', '', s)
+            if pary.setdefault(s, n) != n:
+                beda.append(f'реестр: символ {s} обозначает и {pary[s]}, и {n}')
+
+for d in DOKUMENTY:
+    t = chitat(d + ('.md' if d.startswith('..') else '.ru.md'))
+    proza = re.sub(r'```.*?```', '', t, flags=re.S)
+    if d == 'glossary':
+        proza = '\n'.join(l.rstrip().rstrip('|').rpartition('|')[0] if l.startswith('|') and l.count('|') == 5 else l for l in proza.split('\n'))
+    if d == 'variables':  # последний столбец: нынешние имена программы
+        proza = '\n'.join(l.rstrip().rstrip('|').rpartition('|')[0] if l.startswith('|') else l for l in proza.split('\n'))
+    chisto = re.sub(r'`[^`]*`', '`', re.sub(r'\]\([^)]*\)', ']', proza))
+    for w, r in OSNOVY.items():
+        for m in re.finditer(r'(?<!\w)' + r, chisto, re.I) if r else ():
+            if r not in MOZHNO.get(d, ()) and m[0].lower() not in MOZHNO.get(d, ()):
+                beda.append(f'{d}: прежнее слово «{w}»: …{chisto[max(0, m.start() - 25):m.end() + 25]}…'.replace('\n', ' '))
+    for kusok in re.split(r'\n\s*\n|\n(?=[|\-#]|\d+\. )|\|', chisto):
+        for p in re.split(r'(?<=[.!?:])\s+', re.sub(r'[*\[\]]', '', kusok.replace('\n', ' '))):
+            n = len(re.findall(r'[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*', p))
+            if n > SLOV:
+                beda.append(f'{d}: {n} слов: {p[:90]}…')
+    if d in ('architecture', 'regulator', 'calibration', 'plan'):
+        beda += [f'{d}: `{n}` нет в реестре' for n in sorted(set(re.findall(r'`([a-z][a-z0-9]*_[a-z0-9_]+)`', t)) - imena)]
+        for c in stroki_tablic(t):
+            if len(c) == 3 and re.fullmatch(r'`\w+`', c[1]) and pary.get(c[0]) != c[1].strip('`'):
+                beda.append(f'{d}: {c[0]} это {c[1]}, а в реестре {pary.get(c[0])}')
+for f in SHEMY:
+    t = re.sub(r'<[^>]*>', ' ', chitat(f))
+    beda += [f'{f}: прежнее слово «{w}»' for w, r in OSNOVY.items() if r and re.search(r'(?<!\w)' + r, t, re.I)]
+sys.exit('\n'.join(beda) or 0)
