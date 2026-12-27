@@ -64,6 +64,7 @@
 <g stroke="#b07a10"><rect x="207" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="269" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="194" y="604" width="142" height="34" rx="6" fill="#fdf6e3"/><path d="M265 604 V574 M234 546 V574 H296 V546"/></g>
 </g>
 <g font-size="13" fill="#1d2b3a" text-anchor="middle"><text x="49" y="537">датч. 1</text><text x="111" y="537">датч. 2</text><text x="234" y="537">датч. 1</text><text x="296" y="537">датч. 2</text><text x="47" y="626" font-weight="700">Питание 1</text><text x="137" y="626" font-weight="700">Питание 2</text><text x="265" y="619" font-weight="700">Одно питание</text><text x="265" y="633" font-size="12">на два датчика</text></g>
+<path d="M995 271 H1003 V617 H884" fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)"/><text x="890" y="609" font-size="13" fill="#33475b">заслонка, ручка</text>
 <rect x="742" y="600" width="140" height="34" rx="6" fill="#fff" stroke="#777" stroke-width="1.5"/><text x="812" y="622" font-size="15" font-weight="700" fill="#1d2b3a" text-anchor="middle">ЭБУ двигателя</text>
 <text x="804" y="585" font-size="13" fill="#8a3f12" text-anchor="end">уровни 3 и 4: ограничить обороты</text>
 </svg>
