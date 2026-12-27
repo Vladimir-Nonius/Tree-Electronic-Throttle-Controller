@@ -188,7 +188,7 @@
 | источник | когда разрешён | когда прекращается |
 |---|---|---|
 | ручка газа | всегда | не прекращается |
-| команда компьютера | только в сборке для стенда | нет новой команды дольше допустимого времени или человек нажал «стоп» |
+| команда компьютера, заменяет положение ручки | только в сборке для стенда | нет новой команды дольше допустимого времени или человек нажал «стоп» |
 | ЭБУ двигателя, будущая функция: круиз-контроль | после отдельных требований к нему | тормоз, сцепление или любой уровень реакции больше 0 |
 
 Круиз-контроль удерживает заслонку открытой при отпущенной ручке. Поэтому до его добавления нужны датчики тормоза и сцепления и отдельная строка в таблице неисправностей.
@@ -198,7 +198,7 @@
 | условие | действие |
 |---|---|
 | Предел уменьшился | Задание уменьшается плавно, весь ход за `closing_time_ms` |
-| Связь с ЭБУ потеряна | Внешние запросы равны нулю, внешний предел считают снятым. Наименьшее задание за `no_can_rise_ms` плавно возрастает до `no_can_setpoint_min_pct`, чтобы двигатель не заглох |
+| Связь с ЭБУ потеряна | Внешние запросы равны нулю, внешний предел считают снятым. Наименьшее задание начинает с последней добавки ЭБУ и за `no_can_rise_ms` плавно возрастает до `no_can_setpoint_min_pct`, чтобы двигатель не заглох |
 | Связь с ЭБУ восстановлена | Наименьшее задание за то же время плавно уменьшается до нуля |
 | Предел снят | Он действует, пока основной запрос не станет меньше него. Поэтому задание не возрастает само |
 | Положение ручки недостоверно | Действует прежний основной запрос. Когда защита назначит уровень 2, предел плавно уменьшит задание |
@@ -209,7 +209,7 @@
 
 ### Как возвращается тяга
 
-**Одно правило для всех случаев.** Если мост был отключён дольше `bridge_off_max_ms`, задание сначала ограничено действительным положением заслонки. Предел снимается, когда водитель уменьшит запрос до этого положения или отпустит ручку.
+**Одно правило для всех случаев.** Если мост был отключён дольше `bridge_off_max_ms`, задание сначала ограничено действительным положением заслонки. Этот предел может только уменьшаться: иначе заслонка поднималась бы сама вслед за погрешностью датчика. Предел снимается, когда водитель уменьшит запрос до этого положения или отпустит ручку.
 
 Правило действует после включения зажигания, полного отключения питания, перегрева и замыкания моста.
 
@@ -224,7 +224,7 @@
 | событие | действие |
 |---|---|
 | Включение зажигания, ручка в пределах допуска | её положение принимают за ноль |
-| В пути положение стало меньше нуля и не изменялось `grip_zero_time_ms` | новое положение принимают за ноль |
+| В пути положение стало меньше нуля и не изменялось `grip_zero_time_ms`, датчики согласованы | новое положение принимают за ноль, но не дальше `grip_zero_tolerance_pct` от прежнего |
 | При включении зажигания ручка вне допуска | водитель открывает и отпускает ручку. Наименьшее устойчивое положение принимают за ноль, уровень 1 закреплён, код «проверить ручку газа и откалибровать её заново» |
 
 В пути ноль вверх не изменяют: отпущенную ручку нельзя отличить от чуть открытой.
@@ -237,7 +237,7 @@
 |---|---|---|
 | **Включение зажигания** | зажигание было выключено дольше `ignition_confirm_ms`, затем включено | снимает все уровни реакции, выполняет стартовую проверку |
 | **Сброс в пути** | процессор запустился, а выключения зажигания не было | восстанавливает управление |
-| **Первое включение** | физического паспорта нет | режим «отключено», разрешена калибровка |
+| **Первое включение** | физического паспорта или паспорта ручки нет | режим «отключено», разрешена калибровка |
 
 Вид старта действует один цикл. В остальных циклах `start_kind` имеет значение «нет события».
 
@@ -304,8 +304,8 @@
 | режим | когда начинается | нужные значения | чем заканчивается |
 |---|---|---|---|
 | **Отключено** | зажигание выключено, уровень реакции 4, закрытие без обратной связи закончено, паспорта нет | нет | включением зажигания или запросом калибровки |
-| **Стартовая проверка** | водитель включил зажигание, физический паспорт есть | положение заслонки | штатным режимом с уровнем 0 или 1. Отключением только при уровне 4 |
-| **Штатный режим** | стартовая проверка закончена с уровнем 0 или 1 или управление восстановлено после сброса | положение заслонки, задание | выключением зажигания или уровнем реакции 3 или 4 |
+| **Стартовая проверка** | водитель включил зажигание, физический паспорт есть | положение заслонки | штатным режимом. Отключением только при уровне 4 |
+| **Штатный режим** | стартовая проверка закончена без уровня 4 или управление восстановлено после сброса | положение заслонки, задание | выключением зажигания или уровнем реакции 3 или 4 |
 | **Принудительное закрытие** | заслонка открыта больше задания дольше `overshoot_time_ms` | положение заслонки, задание | штатным режимом, когда заслонка закрылась до задания, или отключением |
 | **Закрытие без обратной связи** | защита назначила уровень 3 | физический паспорт, время | отключением через `open_loop_closing_time_ms`. Повторно не начинается |
 | **Калибровка заслонки** | запрос человека, двигатель неподвижен. Запрос снимает закреплённый уровень | показания датчиков | новым физическим паспортом, затем отключением |
@@ -390,7 +390,7 @@
 
 | строки | правило | причина |
 |---|---|---|
-| датчики, питание, связь | постепенно: на 1 за `fault_decay_cycles` исправных циклов | мигающая неисправность накапливается |
+| датчики и их питание | постепенно: на 1 за `fault_decay_cycles` исправных циклов | мигающая неисправность накапливается |
 | движение заслонки | сразу до нуля | при быстрых движениях ручки заслонка каждый раз ненадолго отстаёт, это не неисправность |
 | замыкания моста | не уменьшается за поездку | редкие замыкания тоже опасны |
 
@@ -429,7 +429,7 @@
 1. Результат зависит только от входов и счётчиков самой защиты. Одинаковые входы дают одинаковый результат.
 2. Время выполнения постоянно: каждый цикл проверяет все строки таблицы.
 3. Защита не использует внутренние значения управления. Она сравнивает заслонку с исходным заданием и с ручкой, а не со сглаженным заданием регулятора. Исправная заслонка отстаёт от задания, поэтому сравнивают с наибольшим заданием за последние `lag_window_ms`.
-4. Все пределы принадлежат самой защите. Заслонка не может быть открыта больше ручки, чем на `open_over_grip_max_pct`, даже если об этом просит задание. Проверка действует, пока положение ручки достоверно.
+4. Все пределы принадлежат самой защите. Заслонка не может быть открыта больше ручки, чем на `open_over_grip_fault_pct`, даже если об этом просит задание. Проверка действует, пока положение ручки достоверно.
 5. Функцию можно прочесть за один раз. Вычислений, не нужных для безопасности, в ней нет.
 6. После любого изменения защиты проверяют все строки таблицы, а не только изменённую.
 
@@ -452,8 +452,10 @@
 |---|---|
 | перегрев | включает мост снова через `bridge_retry_pause_ms`, число попыток не ограничено, закрепляет уровень 1 |
 | замыкание | включает мост снова через `bridge_retry_pause_ms` не больше `bridge_retry_max` раз за поездку, затем уровень 4 |
+| низкое напряжение | записывает код. Мост включается сам, когда напряжение восстановится |
+| обрыв провода мотора | записывает код, уровень 0 |
 
-Пока мост отключён, заслонку закрывает пружина. После включения тяга возвращается по правилу «Как возвращается тяга». Мост стенда о своём состоянии не сообщает.
+Время, когда мост отключил себя сам или сообщил об обрыве, входит в `bridge_off_ms`. Пока мост отключён, заслонку закрывает пружина. После включения тяга возвращается по правилу «Как возвращается тяга». Мост стенда о своём состоянии не сообщает.
 
 ### Если заслонка открыта больше задания
 
@@ -606,10 +608,10 @@
 
 | функция | вход | выход |
 |---|---|---|
-| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `profile_status` |
+| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile`, `start_check_result` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `throttle_profile_status`, `grip_profile_status` |
 | формирование задания | `grip_pct`, `grip_valid`, `position_pct`, `engine_rpm`, `bridge_off_ms`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level`, `fault_codes` | `setpoint_pct`, `flow_mark_2` |
-| управление | `throttle_raw_1`, `throttle_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `new_profile`, `flow_mark_3` |
-| защита | `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `setpoint_pct`, `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `human_command`, `mode`, `start_check_result`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `reset_count`, `cycle_late_count`, `monitor_question`, `comm_status` | `bridge_command`, `reaction_level`, `fault_codes`, `bridge_off_ms`, `rpm_limit_request`, `monitor_answer` |
+| управление | `throttle_raw_1`, `throttle_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
+| защита | `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `setpoint_pct`, `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `human_command`, `mode`, `start_check_result`, `gain_at_limit`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `throttle_profile_status`, `grip_profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `reset_count`, `cycle_late_count`, `monitor_question`, `comm_status` | `bridge_command`, `reaction_level`, `fault_codes`, `bridge_off_ms`, `rpm_limit_request`, `monitor_answer` |
 | индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | `comm_status`, лампа, светодиод, сообщения, запись прогона |
 
 Показания `throttle_raw_1` и `throttle_raw_2` управление использует только в калибровке заслонки: физического паспорта ещё нет. В этом режиме признак датчика означает, что показание лежит в допустимом диапазоне.

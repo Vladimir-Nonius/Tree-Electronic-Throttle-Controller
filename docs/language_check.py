@@ -92,7 +92,7 @@ for c in stroki_tablic(chitat('architecture.ru.md').split('### Переменн�
         nado = {n for n, k in svyazi.items() if f in k[kuda]}
         beda += [f'architecture: {f} {chto} `{n}`, в реестре этого нет' for n in sorted(est - nado)]
         beda += [f'architecture: по реестру {f} {chto} `{n}`, в таблице этого нет' for n in sorted(nado - est)]
-kody = re.findall(r'^\| (\d\d) \|', chitat('faults.ru.md').split('## Чем опасно')[0], re.M)
+kody = re.findall(r'^\| (\d\d) \|', chitat('faults.ru.md').split('## Как вызвать')[0], re.M)
 beda += [f'faults: код {k} встречается дважды' for k in sorted({k for k in kody if kody.count(k) > 1})]
 nomera = re.findall(r'^\| ([A-Z]+-\d\d) \| (.*?) \| ', chitat('requirements.ru.md'), re.M)
 beda += [f'requirements: номер {k} встречается дважды' for k in sorted({k for k, _ in nomera if [n for n, _ in nomera].count(k) > 1})]
