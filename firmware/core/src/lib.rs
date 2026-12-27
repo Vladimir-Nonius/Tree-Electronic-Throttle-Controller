@@ -39,6 +39,7 @@ pub mod nazhim;
 pub mod pasport;
 pub mod put;
 pub mod ruchka;
+pub mod safety;
 pub mod storozh;
 pub mod voditel;
 

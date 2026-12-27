@@ -1,0 +1,783 @@
+//! Измерение: что происходит на самом деле и можно ли этому верить.
+//!
+//! Неисправности здесь не назначают. Измерение только решает, достоверно ли значение.
+use super::faults::{Decay, FaultCounter};
+use super::limits::*;
+use super::retained::{Reader, Writer};
+use super::{
+    AxisProfile, AxisReading, GripZeroStatus, Inputs, Measured, Previous, ProfileStatus, Sensor, SensorEnds, StartKind, flow_mark,
+};
+
+/// Измерение и его память.
+#[derive(Debug)]
+pub struct Measurement {
+    throttle: Axis,
+    grip: Axis,
+    grip_zero: GripZero,
+    grip_stuck: GripStuck,
+    ignition_off_ms: u32,
+}
+
+impl Measurement {
+    /// Без сохранённого состояния: ноль ручки из паспорта (MEAS-25).
+    pub fn blank() -> Self {
+        Self {
+            throttle: Axis::new(),
+            grip: Axis::new(),
+            grip_zero: GripZero::from_profile(),
+            grip_stuck: GripStuck::new(),
+            ignition_off_ms: 0,
+        }
+    }
+
+    /// Зажигание включили: датчикам верим снова, ноль ручки определяем заново (MEAS-06, MEAS-13).
+    fn new_ride() -> Self {
+        Self { grip_zero: GripZero::not_taken(), ..Self::blank() }
+    }
+
+    /// Один цикл измерения.
+    pub fn step(&mut self, cycle: u32, inputs: &Inputs, previous: &Previous) -> Measured {
+        if inputs.start_kind == StartKind::Ignition {
+            *self = Self::new_ride();
+        }
+        if let Some(sensor) = previous.start_check_result.faulty_sensor {
+            self.throttle.exclude(sensor); // MEAS-18
+        }
+        let throttle = self.measure_throttle(inputs);
+        let grip = self.measure_grip(inputs);
+        let ecu_fresh = inputs.ecu_age_ms <= CAN_TIMEOUT_MS; // MEAS-16
+        Measured {
+            throttle,
+            grip,
+            grip_zero_status: self.grip_zero.status(),
+            throttle_supply_v: inputs.throttle_supply_v,
+            grip_supply_1_v: inputs.grip_supply_1_v,
+            grip_supply_2_v: inputs.grip_supply_2_v,
+            supply_v: inputs.supply_v,
+            supply_valid: (SUPPLY_VALID_MIN_V..=SUPPLY_VALID_MAX_V).contains(&inputs.supply_v), // MEAS-26
+            bridge_status: inputs.bridge_status,
+            engine_rpm: inputs.engine_rpm,
+            engine_rpm_valid: ecu_fresh && inputs.engine_rpm.is_finite(),
+            add_request_pct: inputs.add_request_pct,
+            request_valid: ecu_fresh && inputs.add_request_pct.is_finite(),
+            start_kind: inputs.start_kind,
+            ignition_on: self.confirm_ignition(inputs.ignition_on),
+            throttle_profile_status: inputs.throttle_profile_status,
+            grip_profile_status: inputs.grip_profile_status,
+            spring_reference_ms: inputs.spring_reference_ms,
+            flow_mark_1: flow_mark(cycle, 1),
+        }
+    }
+
+    /// Положение заслонки по двум датчикам (MEAS-01, MEAS-04, MEAS-09).
+    fn measure_throttle(&mut self, inputs: &Inputs) -> AxisReading {
+        let profile = &inputs.throttle_profile;
+        let position_1 = position_pct(inputs.throttle_raw_1, inputs.throttle_supply_v, &profile.sensor_1);
+        let position_2 = position_pct(inputs.throttle_raw_2, inputs.throttle_supply_v, &profile.sensor_2);
+        self.throttle.step(main_first(profile, position_1, position_2), &THROTTLE_RULES)
+    }
+
+    /// Положение ручки по двум датчикам, от принятого нуля (MEAS-08, MEAS-13, MEAS-19, MEAS-23).
+    fn measure_grip(&mut self, inputs: &Inputs) -> AxisReading {
+        let from_profile = self.grip.step(grip_positions(inputs), &GRIP_RULES);
+        self.grip_zero.update(&from_profile, self.grip.sensors_agree(&from_profile));
+        let reading = self.grip_zero.apply(&from_profile);
+        if let Some(sensor) = self.grip_stuck.update(&reading) {
+            self.grip.exclude(sensor);
+        }
+        reading
+    }
+
+    /// Зажигание выключено, если сигнала нет дольше `ignition_confirm_ms` (MEAS-27, STRT-02).
+    fn confirm_ignition(&mut self, signal_on: bool) -> bool {
+        self.ignition_off_ms = if signal_on { 0 } else { self.ignition_off_ms.saturating_add(1) };
+        self.ignition_off_ms <= IGNITION_CONFIRM_MS
+    }
+
+    /// Сохранить то, что нельзя определить заново (STRT-05).
+    pub fn save(&self, to: &mut Writer) {
+        self.throttle.save(to);
+        self.grip.save(to);
+        self.grip_zero.save(to);
+        to.u32(self.ignition_off_ms);
+    }
+
+    /// Восстановить после сброса (STRT-05). Движения залипшей ручки считаем заново.
+    pub fn load(from: &mut Reader) -> Option<Self> {
+        Some(Self {
+            throttle: Axis::load(from)?,
+            grip: Axis::load(from)?,
+            grip_zero: GripZero::load(from)?,
+            grip_stuck: GripStuck::new(),
+            ignition_off_ms: from.u32()?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------- положение по одному датчику
+
+/// Положение, % хода, по показанию и двум упорам из паспорта (MEAS-01, MEAS-02, MEAS-03).
+fn position_pct(raw: u16, sensor_supply_v: f32, ends: &SensorEnds) -> Option<f32> {
+    let reading = f32::from(raw);
+    if !(RAW_MIN_SHARE * RAW_FULL_SCALE..=RAW_MAX_SHARE * RAW_FULL_SCALE).contains(&reading) {
+        return None;
+    }
+    if ends.closed_raw == ends.open_raw {
+        return None; // паспорт без хода: вычислять не по чему
+    }
+    let closed = f32::from(ends.closed_raw);
+    let travel = f32::from(ends.open_raw) - closed;
+    Some((reading * supply_correction(sensor_supply_v) - closed) / travel * 100.0)
+}
+
+/// Поправка на питание датчика. Если питание вне пределов, показание не изменяем (MEAS-02, MEAS-17).
+fn supply_correction(sensor_supply_v: f32) -> f32 {
+    if (SENSOR_SUPPLY_MIN_V..=SENSOR_SUPPLY_MAX_V).contains(&sensor_supply_v) {
+        SENSOR_SUPPLY_NOMINAL_V / sensor_supply_v
+    } else {
+        1.0
+    }
+}
+
+/// Положения ручки по двум датчикам. Без исправного паспорта оба недостоверны (MEAS-19).
+fn grip_positions(inputs: &Inputs) -> SensorPair {
+    let profile_usable = matches!(inputs.grip_profile_status, ProfileStatus::Ok | ProfileStatus::OneCopyDamaged);
+    match &inputs.grip_profile {
+        Some(profile) if profile_usable => {
+            let position_1 = position_pct(inputs.grip_raw_1, inputs.grip_supply_1_v, &profile.sensor_1);
+            let position_2 = position_pct(inputs.grip_raw_2, inputs.grip_supply_2_v, &profile.sensor_2);
+            main_first(profile, position_1, position_2)
+        }
+        _ => SensorPair { main: None, backup: None },
+    }
+}
+
+/// Значения двух датчиков оси.
+#[derive(Clone, Copy, Debug)]
+struct SensorPair {
+    main: Option<f32>,
+    backup: Option<f32>,
+}
+
+/// Расставить датчики 1 и 2 по местам: основной и аварийный. Основной назначил паспорт (MEAS-05).
+fn main_first(profile: &AxisProfile, position_1: Option<f32>, position_2: Option<f32>) -> SensorPair {
+    if profile.main_sensor == 2 {
+        SensorPair { main: position_2, backup: position_1 }
+    } else {
+        SensorPair { main: position_1, backup: position_2 }
+    }
+}
+
+// ---------------------------------------------------------------- один датчик
+
+/// Достоверность одного датчика.
+#[derive(Clone, Copy, Debug)]
+struct SensorState {
+    /// Датчик не используют до выключения зажигания.
+    excluded: bool,
+    invalid: FaultCounter,
+    last_valid_pct: Option<f32>,
+    cycles_since_valid: u32,
+}
+
+impl SensorState {
+    const fn new() -> Self {
+        Self { excluded: false, invalid: FaultCounter::new(), last_valid_pct: None, cycles_since_valid: 0 }
+    }
+
+    /// Положение, если датчик достоверен в этом цикле. Время недостоверности считаем как защита (MEAS-06).
+    fn check(&mut self, position: Option<f32>, step_max_pct: Option<f32>) -> Option<f32> {
+        self.cycles_since_valid = self.cycles_since_valid.saturating_add(1);
+        let believable = position.filter(|value| self.speed_possible(*value, step_max_pct));
+        if self.invalid.update(believable.is_none(), SENSOR_FAULT_TIME_MS, Decay::Gradual) {
+            self.excluded = true;
+        }
+        if self.excluded {
+            return None;
+        }
+        if believable.is_some() {
+            self.last_valid_pct = believable;
+            self.cycles_since_valid = 0;
+        }
+        believable
+    }
+
+    /// Могло ли положение так измениться с последнего достоверного значения (MEAS-04).
+    fn speed_possible(&self, position: f32, step_max_pct: Option<f32>) -> bool {
+        match (self.last_valid_pct, step_max_pct) {
+            (Some(last), Some(step)) => (position - last).abs() <= step * self.cycles_since_valid as f32,
+            _ => true,
+        }
+    }
+
+    fn save(&self, to: &mut Writer) {
+        to.bool(self.excluded);
+        self.invalid.save(to);
+    }
+
+    /// Последнее положение не восстанавливаем: за время сброса заслонка сдвинулась.
+    fn load(from: &mut Reader) -> Option<Self> {
+        Some(Self { excluded: from.bool()?, invalid: FaultCounter::load(from)?, ..Self::new() })
+    }
+}
+
+// ---------------------------------------------------------------- два датчика одной оси
+
+/// Какое из двух несогласованных положений безопаснее.
+#[derive(Clone, Copy, Debug)]
+enum SafeSide {
+    Smaller,
+    Larger,
+}
+
+/// Чем ось заслонки отличается от оси ручки.
+#[derive(Debug)]
+struct AxisRules {
+    /// Наибольшее изменение за цикл. У ручки не проверяют.
+    step_max_pct: Option<f32>,
+    mismatch_pct: f32,
+    safe_side: SafeSide,
+}
+
+const THROTTLE_RULES: AxisRules =
+    AxisRules { step_max_pct: Some(POSITION_STEP_MAX_PCT), mismatch_pct: MISMATCH_SLOW_PCT, safe_side: SafeSide::Larger };
+const GRIP_RULES: AxisRules = AxisRules { step_max_pct: None, mismatch_pct: GRIP_MISMATCH_PCT, safe_side: SafeSide::Smaller };
+
+/// Выбор положения по двум датчикам. Правила для ручки и заслонки одинаковы.
+#[derive(Clone, Copy, Debug)]
+struct Axis {
+    main: SensorState,
+    backup: SensorState,
+    mismatch: FaultCounter,
+    /// Датчики не согласованы, действует до выключения зажигания.
+    mismatched: bool,
+    last_valid_pct: Option<f32>,
+}
+
+impl Axis {
+    const fn new() -> Self {
+        Self {
+            main: SensorState::new(),
+            backup: SensorState::new(),
+            mismatch: FaultCounter::new(),
+            mismatched: false,
+            last_valid_pct: None,
+        }
+    }
+
+    /// Больше не использовать датчик до выключения зажигания (MEAS-18, MEAS-23).
+    fn exclude(&mut self, sensor: Sensor) {
+        match sensor {
+            Sensor::Main => self.main.excluded = true,
+            Sensor::Backup => self.backup.excluded = true,
+        }
+    }
+
+    /// Проверить датчики и выбрать положение оси (MEAS-05…MEAS-11).
+    fn step(&mut self, positions: SensorPair, rules: &AxisRules) -> AxisReading {
+        let main = self.main.check(positions.main, rules.step_max_pct);
+        let backup = self.backup.check(positions.backup, rules.step_max_pct);
+        self.check_agreement(main, backup, rules.mismatch_pct);
+        if let Some(position) = self.choose(main, backup, rules.safe_side) {
+            self.last_valid_pct = Some(position);
+        }
+        let any_sensor_left = !(self.main.excluded && self.backup.excluded);
+        AxisReading {
+            main_pct: main,
+            backup_pct: backup,
+            pct: self.last_valid_pct,
+            valid: any_sensor_left && self.last_valid_pct.is_some(),
+        }
+    }
+
+    /// Согласованы ли датчики. Время считаем как защита в кодах 12 и 22 (MEAS-08, MEAS-09).
+    fn check_agreement(&mut self, main: Option<f32>, backup: Option<f32>, mismatch_pct: f32) {
+        let apart = differ(main, backup, mismatch_pct);
+        if self.mismatch.update(apart, MISMATCH_TIME_MS, Decay::Gradual) {
+            self.mismatched = true;
+        }
+    }
+
+    /// Положение в этом цикле. `None`: нужный датчик ненадолго пропал, действует последнее достоверное (MEAS-07).
+    fn choose(&self, main: Option<f32>, backup: Option<f32>, safe_side: SafeSide) -> Option<f32> {
+        if self.main.excluded {
+            return backup; // MEAS-06
+        }
+        if self.backup.excluded || !self.mismatched {
+            return main; // MEAS-05
+        }
+        match safe_side {
+            SafeSide::Smaller => Some(main?.min(backup?)), // MEAS-08
+            SafeSide::Larger => Some(main?.max(backup?)),  // MEAS-09
+        }
+    }
+
+    /// Достоверны оба датчика, и они согласованы (MEAS-14).
+    fn sensors_agree(&self, reading: &AxisReading) -> bool {
+        !self.mismatched && reading.main_pct.is_some() && reading.backup_pct.is_some()
+    }
+
+    fn save(&self, to: &mut Writer) {
+        self.main.save(to);
+        self.backup.save(to);
+        self.mismatch.save(to);
+        to.bool(self.mismatched);
+    }
+
+    fn load(from: &mut Reader) -> Option<Self> {
+        Some(Self {
+            main: SensorState::load(from)?,
+            backup: SensorState::load(from)?,
+            mismatch: FaultCounter::load(from)?,
+            mismatched: from.bool()?,
+            last_valid_pct: None,
+        })
+    }
+}
+
+/// Оба значения есть и отличаются больше допуска (коды 12, 22).
+pub fn differ(first: Option<f32>, second: Option<f32>, tolerance_pct: f32) -> bool {
+    match (first, second) {
+        (Some(first), Some(second)) => (first - second).abs() > tolerance_pct,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------- ноль ручки газа
+
+/// Положение почти не меняется дольше `grip_zero_time_ms` (MEAS-21).
+#[derive(Clone, Copy, Debug)]
+struct Steady {
+    lowest: f32,
+    highest: f32,
+    lasts_ms: u32,
+}
+
+impl Steady {
+    const fn new() -> Self {
+        Self { lowest: 0.0, highest: 0.0, lasts_ms: 0 }
+    }
+
+    fn restart(&mut self) {
+        self.lasts_ms = 0;
+    }
+
+    fn update(&mut self, position: f32) -> bool {
+        if self.lasts_ms == 0 {
+            *self = Self { lowest: position, highest: position, lasts_ms: 0 };
+        }
+        self.lowest = self.lowest.min(position);
+        self.highest = self.highest.max(position);
+        if self.highest - self.lowest >= GRIP_STABLE_PCT {
+            *self = Self { lowest: position, highest: position, lasts_ms: 0 };
+        }
+        self.lasts_ms = self.lasts_ms.saturating_add(1);
+        self.lasts_ms > GRIP_ZERO_TIME_MS
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZeroState {
+    /// Зажигание включили, достоверного положения ещё не было.
+    NotTaken,
+    /// Ручка была вне допуска, ждём отпускания.
+    Waiting,
+    Accepted,
+}
+
+/// Ноль ручки, один на два датчика. Отсчитывается от паспорта, % хода.
+#[derive(Clone, Copy, Debug)]
+struct GripZero {
+    state: ZeroState,
+    zero_pct: f32,
+    /// Ноль при включении зажигания. От него считаем наибольший сдвиг в пути (MEAS-20).
+    at_ignition_pct: f32,
+    /// Наибольшее положение, пока ждём отпускания.
+    peak_pct: f32,
+    steady: Steady,
+}
+
+impl GripZero {
+    /// Ноль паспорта (MEAS-25).
+    const fn from_profile() -> Self {
+        Self { state: ZeroState::Accepted, zero_pct: 0.0, at_ignition_pct: 0.0, peak_pct: 0.0, steady: Steady::new() }
+    }
+
+    fn not_taken() -> Self {
+        Self { state: ZeroState::NotTaken, ..Self::from_profile() }
+    }
+
+    fn status(&self) -> GripZeroStatus {
+        match self.state {
+            ZeroState::Waiting => GripZeroStatus::WaitingRelease,
+            ZeroState::NotTaken | ZeroState::Accepted => GripZeroStatus::Accepted,
+        }
+    }
+
+    /// Определить или уточнить ноль. Пока положение недостоверно, ноль не изменяем.
+    fn update(&mut self, from_profile: &AxisReading, sensors_agree: bool) {
+        let Some(position) = from_profile.pct.filter(|_| from_profile.valid) else { return };
+        match self.state {
+            ZeroState::NotTaken => self.take_at_ignition(position),
+            ZeroState::Waiting => self.wait_release(position),
+            ZeroState::Accepted => self.follow_down(position, sensors_agree),
+        }
+    }
+
+    /// Первое достоверное положение после включения зажигания (MEAS-13).
+    fn take_at_ignition(&mut self, position: f32) {
+        if position > GRIP_ZERO_TOLERANCE_PCT {
+            self.state = ZeroState::Waiting;
+            self.peak_pct = position;
+            return;
+        }
+        self.state = ZeroState::Accepted;
+        self.zero_pct = position.max(-GRIP_ZERO_TOLERANCE_PCT);
+        self.at_ignition_pct = self.zero_pct;
+    }
+
+    /// Водитель должен отпустить ручку, тогда устойчивое положение станет нулём (MEAS-15).
+    fn wait_release(&mut self, position: f32) {
+        self.peak_pct = self.peak_pct.max(position);
+        let steady = self.steady.update(position);
+        if steady && self.peak_pct - position > GRIP_ZERO_TOLERANCE_PCT {
+            self.state = ZeroState::Accepted;
+            self.zero_pct = position;
+            self.steady.restart();
+        }
+    }
+
+    /// В пути ноль только уменьшаем: отпущенную ручку нельзя отличить от чуть открытой (MEAS-14, MEAS-20).
+    fn follow_down(&mut self, position: f32, sensors_agree: bool) {
+        if position >= self.zero_pct || !sensors_agree {
+            self.steady.restart();
+            return;
+        }
+        if self.steady.update(position) {
+            let lowest_allowed = self.at_ignition_pct - GRIP_ZERO_TOLERANCE_PCT;
+            self.zero_pct = position.max(lowest_allowed).min(self.zero_pct);
+        }
+    }
+
+    /// Пересчитать положения от принятого нуля.
+    fn apply(&self, from_profile: &AxisReading) -> AxisReading {
+        let shift = |position: f32| position - self.zero_pct;
+        AxisReading {
+            main_pct: from_profile.main_pct.map(shift),
+            backup_pct: from_profile.backup_pct.map(shift),
+            pct: from_profile.pct.map(shift),
+            valid: from_profile.valid,
+        }
+    }
+
+    fn save(&self, to: &mut Writer) {
+        to.u8(match self.state {
+            ZeroState::NotTaken => 0,
+            ZeroState::Waiting => 1,
+            ZeroState::Accepted => 2,
+        });
+        to.f32(self.zero_pct);
+        to.f32(self.at_ignition_pct);
+        to.f32(self.peak_pct);
+    }
+
+    fn load(from: &mut Reader) -> Option<Self> {
+        let state = match from.u8()? {
+            0 => ZeroState::NotTaken,
+            1 => ZeroState::Waiting,
+            _ => ZeroState::Accepted,
+        };
+        Some(Self { state, zero_pct: from.f32()?, at_ignition_pct: from.f32()?, peak_pct: from.f32()?, steady: Steady::new() })
+    }
+}
+
+// ---------------------------------------------------------------- залипший датчик ручки
+
+/// Ищет датчик, который стоит на месте, пока другой движется (MEAS-23, MEAS-24).
+#[derive(Clone, Copy, Debug)]
+struct GripStuck {
+    main: StuckWatch,
+    backup: StuckWatch,
+}
+
+impl GripStuck {
+    const fn new() -> Self {
+        Self { main: StuckWatch::new(), backup: StuckWatch::new() }
+    }
+
+    /// Номер залипшего датчика, если он найден. Ответ приходит в момент, когда ручка отпущена.
+    fn update(&mut self, grip: &AxisReading) -> Option<Sensor> {
+        let (Some(main), Some(backup)) = (grip.main_pct, grip.backup_pct) else {
+            *self = Self::new();
+            return None;
+        };
+        let main_stuck = self.main.update(main, backup);
+        let backup_stuck = self.backup.update(backup, main);
+        if main_stuck {
+            Some(Sensor::Main)
+        } else if backup_stuck {
+            Some(Sensor::Backup)
+        } else {
+            None
+        }
+    }
+}
+
+/// Наблюдает за одним датчиком и считает движения другого.
+#[derive(Clone, Copy, Debug)]
+struct StuckWatch {
+    /// Границы, в которых стоял датчик с начала наблюдения.
+    range: Option<(f32, f32)>,
+    /// Сколько времени другой датчик показывает открытую ручку, мс.
+    other_open_ms: u32,
+    other_moves: u32,
+}
+
+impl StuckWatch {
+    const fn new() -> Self {
+        Self { range: None, other_open_ms: 0, other_moves: 0 }
+    }
+
+    fn update(&mut self, watched_pct: f32, other_pct: f32) -> bool {
+        let (lowest, highest) = self.range.unwrap_or((watched_pct, watched_pct));
+        let (lowest, highest) = (lowest.min(watched_pct), highest.max(watched_pct));
+        if highest - lowest > GRIP_STABLE_PCT {
+            *self = Self { range: Some((watched_pct, watched_pct)), ..Self::new() };
+            return false;
+        }
+        self.range = Some((lowest, highest));
+        self.count_move(other_pct);
+        self.other_moves >= GRIP_STUCK_MOVES
+    }
+
+    /// Движение: ручка была открыта больше чем на 20 % не меньше 100 мс и вернулась к нулю (MEAS-24).
+    fn count_move(&mut self, other_pct: f32) {
+        if other_pct > GRIP_STUCK_MOVE_PCT {
+            self.other_open_ms = self.other_open_ms.saturating_add(1);
+        } else if other_pct <= GRIP_ZERO_TOLERANCE_PCT {
+            if self.other_open_ms >= GRIP_STUCK_MOVE_MS {
+                self.other_moves = self.other_moves.saturating_add(1);
+            }
+            self.other_open_ms = 0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::BridgeStatus;
+    use super::*;
+
+    const ENDS: SensorEnds = SensorEnds { closed_raw: 10_000, open_raw: 50_000 };
+
+    fn pair(main: f32, backup: f32) -> SensorPair {
+        SensorPair { main: Some(main), backup: Some(backup) }
+    }
+
+    fn reading(main: f32, backup: f32) -> AxisReading {
+        AxisReading { main_pct: Some(main), backup_pct: Some(backup), pct: Some(main), valid: true }
+    }
+
+    /// Показания 10 000 и 50 000 на упорах: 30 000 это 50 %. Датчик с обратным ходом считается так же.
+    #[test]
+    fn position_between_stops() {
+        assert_eq!(position_pct(30_000, 5.0, &ENDS), Some(50.0));
+        let reversed = SensorEnds { closed_raw: 50_000, open_raw: 10_000 };
+        assert_eq!(position_pct(40_000, 5.0, &reversed), Some(25.0));
+        assert_eq!(position_pct(30_000, 5.0, &SensorEnds { closed_raw: 5, open_raw: 5 }), None);
+    }
+
+    /// Питание 4,8 В уменьшило показание до 28 800: поправка возвращает 50 %. Питание 4,0 В вне пределов, поправки нет.
+    #[test]
+    fn position_corrected_by_supply() {
+        let corrected = position_pct(28_800, 4.8, &ENDS).unwrap();
+        assert!((corrected - 50.0).abs() < 0.01);
+        assert_eq!(position_pct(30_000, 4.0, &ENDS), Some(50.0));
+        assert_eq!(position_pct(30_000, f32::NAN, &ENDS), Some(50.0));
+    }
+
+    /// Пределы показания: 2 % и 98 % шкалы, то есть 1311 и 64 224.
+    #[test]
+    fn raw_limits() {
+        assert_eq!(position_pct(1_310, 5.0, &ENDS), None);
+        assert!(position_pct(1_311, 5.0, &ENDS).is_some());
+        assert!(position_pct(64_224, 5.0, &ENDS).is_some());
+        assert_eq!(position_pct(64_225, 5.0, &ENDS), None);
+    }
+
+    /// Скачок на 20 % невозможен за 1 и 2 цикла, а за 3 цикла возможен: 3 × 8 = 24 %.
+    #[test]
+    fn step_limit_grows_with_time() {
+        let mut sensor = SensorState::new();
+        assert_eq!(sensor.check(Some(10.0), Some(8.0)), Some(10.0));
+        assert_eq!(sensor.check(Some(30.0), Some(8.0)), None);
+        assert_eq!(sensor.check(Some(30.0), Some(8.0)), None);
+        assert_eq!(sensor.check(Some(30.0), Some(8.0)), Some(30.0));
+    }
+
+    /// Основной датчик пропал: 10 циклов держим последнее значение, на 11-м берём аварийный и обратно не возвращаемся.
+    #[test]
+    fn backup_replaces_main() {
+        let mut axis = Axis::new();
+        axis.step(pair(40.0, 41.0), &THROTTLE_RULES);
+        let lost = SensorPair { main: None, backup: Some(41.0) };
+        for _ in 0..10 {
+            let held = axis.step(lost, &THROTTLE_RULES);
+            assert_eq!((held.pct, held.valid, held.main_pct), (Some(40.0), true, None));
+        }
+        assert_eq!(axis.step(lost, &THROTTLE_RULES).pct, Some(41.0));
+        assert_eq!(axis.step(pair(40.0, 41.0), &THROTTLE_RULES).pct, Some(41.0));
+    }
+
+    /// Пропали оба: 10 циклов последнее значение достоверно, потом то же число с признаком «недостоверно».
+    #[test]
+    fn both_lost_keeps_last_position() {
+        let mut axis = Axis::new();
+        axis.step(pair(40.0, 41.0), &GRIP_RULES);
+        let lost = SensorPair { main: None, backup: None };
+        for _ in 0..10 {
+            assert!(axis.step(lost, &GRIP_RULES).valid);
+        }
+        let after = axis.step(lost, &GRIP_RULES);
+        assert_eq!((after.pct, after.valid), (Some(40.0), false));
+    }
+
+    /// Не было ни одного достоверного значения: нуля вместо положения нет.
+    #[test]
+    fn never_valid_is_not_zero() {
+        let mut axis = Axis::new();
+        let nothing = axis.step(SensorPair { main: None, backup: None }, &GRIP_RULES);
+        assert_eq!((nothing.pct, nothing.valid), (None, false));
+    }
+
+    /// Датчики разошлись дольше 50 мс: у ручки меньшее, у заслонки большее. И так до выключения зажигания.
+    #[test]
+    fn mismatch_takes_safe_side() {
+        let mut grip = Axis::new();
+        let mut throttle = Axis::new();
+        for _ in 0..50 {
+            assert_eq!(grip.step(pair(40.0, 30.0), &GRIP_RULES).pct, Some(40.0));
+            assert_eq!(throttle.step(pair(30.0, 40.0), &THROTTLE_RULES).pct, Some(30.0));
+        }
+        assert_eq!(grip.step(pair(40.0, 30.0), &GRIP_RULES).pct, Some(30.0));
+        assert_eq!(throttle.step(pair(30.0, 40.0), &THROTTLE_RULES).pct, Some(40.0));
+        assert_eq!(grip.step(pair(31.0, 30.0), &GRIP_RULES).pct, Some(30.0));
+    }
+
+    /// При включении ручка на 3 %: это ноль. В пути ручка устойчиво на 1 %: через 100 мс ноль 1 %.
+    #[test]
+    fn zero_taken_at_ignition_and_follows_down() {
+        let mut zero = GripZero::not_taken();
+        zero.update(&reading(3.0, 3.0), true);
+        assert_eq!((zero.zero_pct, zero.status()), (3.0, GripZeroStatus::Accepted));
+        for _ in 0..100 {
+            zero.update(&reading(1.0, 1.0), true);
+        }
+        assert_eq!(zero.zero_pct, 3.0);
+        zero.update(&reading(1.0, 1.0), true);
+        assert_eq!(zero.zero_pct, 1.0);
+        for _ in 0..300 {
+            zero.update(&reading(-9.0, -9.0), true);
+        }
+        assert_eq!(zero.zero_pct, -2.0); // не дальше 5 % от нуля при включении
+    }
+
+    /// Датчики не согласованы: ноль в пути не меняем.
+    #[test]
+    fn zero_needs_agreement() {
+        let mut zero = GripZero::from_profile();
+        for _ in 0..300 {
+            zero.update(&reading(-3.0, 4.0), false);
+        }
+        assert_eq!(zero.zero_pct, 0.0);
+    }
+
+    /// При включении ручка на 8 %. Водитель открыл до 60 % и отпустил: нулём становятся 8 %.
+    #[test]
+    fn zero_waits_for_release() {
+        let mut zero = GripZero::not_taken();
+        for _ in 0..300 {
+            zero.update(&reading(8.0, 8.0), true);
+        }
+        assert_eq!(zero.status(), GripZeroStatus::WaitingRelease);
+        for _ in 0..300 {
+            zero.update(&reading(60.0, 60.0), true);
+        }
+        assert_eq!(zero.status(), GripZeroStatus::WaitingRelease);
+        for _ in 0..101 {
+            zero.update(&reading(8.0, 8.0), true);
+        }
+        assert_eq!((zero.zero_pct, zero.status()), (8.0, GripZeroStatus::Accepted));
+    }
+
+    /// Основной датчик залип на нуле. Второе движение ручки по 200 мс доказывает это в момент возврата.
+    #[test]
+    fn stuck_sensor_found_after_two_moves() {
+        let mut stuck = GripStuck::new();
+        let mut hold = |backup: f32, time_ms: u32| (0..time_ms).filter_map(|_| stuck.update(&reading(0.0, backup))).next();
+        assert_eq!(hold(50.0, 200), None);
+        assert_eq!(hold(0.0, 200), None);
+        assert_eq!(hold(50.0, 200), None);
+        assert_eq!(hold(0.0, 1), Some(Sensor::Main));
+    }
+
+    /// Движение короче 100 мс не считается: это могла быть помеха.
+    #[test]
+    fn short_moves_do_not_count() {
+        let mut stuck = GripStuck::new();
+        for _ in 0..20 {
+            for _ in 0..99 {
+                assert_eq!(stuck.update(&reading(0.0, 50.0)), None);
+            }
+            assert_eq!(stuck.update(&reading(0.0, 0.0)), None);
+        }
+    }
+
+    /// Сигнала зажигания нет 50 мс: ещё включено. 51 мс: выключено.
+    #[test]
+    fn ignition_confirmed() {
+        let mut measurement = Measurement::blank();
+        for _ in 0..50 {
+            assert!(measurement.confirm_ignition(false));
+        }
+        assert!(!measurement.confirm_ignition(false));
+        assert!(measurement.confirm_ignition(true));
+    }
+
+    /// Данные ЭБУ старше 500 мс и обороты, которые не являются числом, недостоверны. Напряжение сети 2,9 В тоже.
+    #[test]
+    fn ecu_and_supply_validity() {
+        let profile = AxisProfile { sensor_1: ENDS, sensor_2: ENDS, main_sensor: 1 };
+        let mut inputs = Inputs {
+            throttle_raw_1: 10_000,
+            throttle_raw_2: 10_000,
+            grip_raw_1: 10_000,
+            grip_raw_2: 10_000,
+            throttle_supply_v: 5.0,
+            grip_supply_1_v: 5.0,
+            grip_supply_2_v: 5.0,
+            supply_v: 2.9,
+            bridge_status: BridgeStatus::Ok,
+            engine_rpm: 0.0,
+            ecu_age_ms: 500,
+            add_request_pct: 0.0,
+            start_kind: StartKind::Ignition,
+            ignition_on: true,
+            throttle_profile: profile,
+            grip_profile: Some(profile),
+            throttle_profile_status: ProfileStatus::Ok,
+            grip_profile_status: ProfileStatus::Ok,
+            spring_reference_ms: None,
+            reset_count: 0,
+        };
+        let mut measurement = Measurement::blank();
+        let fresh = measurement.step(1, &inputs, &Previous::unknown());
+        assert!(fresh.engine_rpm_valid && fresh.request_valid && fresh.engine_stopped() && !fresh.supply_valid);
+        inputs.ecu_age_ms = 501;
+        let old = measurement.step(2, &inputs, &Previous::unknown());
+        assert!(!old.engine_rpm_valid && !old.request_valid && !old.engine_stopped());
+        inputs.ecu_age_ms = 0;
+        inputs.engine_rpm = f32::NAN;
+        assert!(!measurement.step(3, &inputs, &Previous::unknown()).engine_rpm_valid);
+    }
+}

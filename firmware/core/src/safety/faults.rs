@@ -1,0 +1,280 @@
+//! Таблица неисправностей (`docs/faults.ru.md`), счётчик строки и набор кодов.
+//!
+//! Здесь только данные и счёт. Условия строк проверяет защита.
+use super::Mode;
+use super::limits::*;
+use super::retained::{Reader, Writer};
+
+/// Как уменьшается счётчик, когда условие строки не выполнено (PROT-04).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decay {
+    /// Сразу до нуля.
+    AtOnce,
+    /// На 1 за `fault_decay_cycles` исправных циклов.
+    Gradual,
+    /// Не уменьшается до конца поездки.
+    Never,
+}
+use Decay::{AtOnce, Gradual, Never};
+
+/// Одна строка таблицы неисправностей.
+#[derive(Clone, Copy, Debug)]
+pub struct FaultRow {
+    pub code: u8,
+    /// Допустимое время, мс. Ноль означает «сразу».
+    pub allowed_ms: u32,
+    /// Уровень реакции 0…4.
+    pub level: u8,
+    /// Уровень и код действуют до выключения зажигания.
+    pub latched: bool,
+    /// Пока неисправность действует, мост отключён.
+    pub inhibits_bridge: bool,
+    /// Режимы, в которых строку проверяют.
+    modes: u8,
+    pub decay: Decay,
+}
+
+impl FaultRow {
+    /// Действует ли строка в этом режиме (PROT-02).
+    pub fn acts_in(&self, mode: Mode) -> bool {
+        self.modes & mode_bit(mode) != 0
+    }
+}
+
+const YES: bool = true;
+const NO: bool = false;
+
+// Режимы, буквы документа: С, Ш, П, З, К, Р, О.
+const START: u8 = 1;
+const NORMAL: u8 = 2;
+const FORCED: u8 = 4;
+const OPEN_LOOP: u8 = 8;
+const CAL_THROTTLE: u8 = 16;
+const CAL_GRIP: u8 = 32;
+const OFF: u8 = 64;
+const ALL: u8 = START | NORMAL | FORCED | OPEN_LOOP | CAL_THROTTLE | CAL_GRIP | OFF;
+
+const fn mode_bit(mode: Mode) -> u8 {
+    match mode {
+        Mode::Off => OFF,
+        Mode::StartCheck => START,
+        Mode::Normal => NORMAL,
+        Mode::ForcedClosing => FORCED,
+        Mode::OpenLoopClosing => OPEN_LOOP,
+    }
+}
+
+const fn row(code: u8, allowed_ms: u32, level: u8, latched: bool, inhibits_bridge: bool, modes: u8, decay: Decay) -> FaultRow {
+    FaultRow { code, allowed_ms, level, latched, inhibits_bridge, modes, decay }
+}
+
+/// Число строк таблицы.
+pub const FAULT_COUNT: usize = 41;
+
+/// Код включает принудительное закрытие (CTRL-09).
+pub const CODE_OVERSHOOT: u8 = 31;
+
+/// Все проверки защиты. Порядок строк и граф как в документе.
+#[rustfmt::skip]
+pub const FAULT_TABLE: [FaultRow; FAULT_COUNT] = [
+    // код, допустимое время, уровень, закреплён, запрет моста, режимы, счётчик
+    // 1. Ручка газа
+    row(11, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(12, MISMATCH_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(13, SENSOR_FAULT_TIME_MS, 2, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(14, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(15, 0, 1, YES, NO, START, AtOnce),
+    // 2. Датчики заслонки
+    row(21, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
+    row(22, MISMATCH_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(23, SENSOR_FAULT_TIME_MS, 3, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
+    row(24, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
+    row(25, 0, 1, YES, NO, START, AtOnce),
+    // 3. Движение заслонки
+    row(31, OVERSHOOT_TIME_MS, 1, YES, NO, NORMAL | FORCED, AtOnce),
+    row(32, OVERSHOOT_OFF_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
+    row(33, OVERSHOOT_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
+    row(34, STUCK_TIME_MS, 0, NO, NO, NORMAL, AtOnce),
+    row(35, 0, 0, NO, NO, NORMAL, AtOnce),
+    row(37, 0, 3, YES, NO, NORMAL, AtOnce),
+    row(36, GAIN_LIMIT_TIME_MS, 0, NO, NO, NORMAL, AtOnce),
+    // 4. Мост и сеть. Запрет строк 41 и 42 длится bridge_retry_pause_ms
+    row(41, 0, 1, YES, YES, ALL, AtOnce),
+    row(42, 0, 0, NO, YES, NORMAL | FORCED | OPEN_LOOP | CAL_THROTTLE, AtOnce),
+    row(43, 0, 4, YES, NO, ALL, Never),
+    row(44, SENSOR_FAULT_TIME_MS, 0, NO, YES, START | NORMAL | FORCED | CAL_THROTTLE, AtOnce),
+    row(45, SUPPLY_SHORT_TIME_MS, 1, NO, NO, NORMAL, AtOnce),
+    row(46, 0, 0, NO, NO, ALL, AtOnce),
+    row(47, SENSOR_FAULT_TIME_MS, 0, NO, NO, NORMAL | FORCED, AtOnce),
+    // 5. Паспорт и стартовая проверка
+    row(51, 0, 0, NO, NO, ALL, AtOnce),
+    row(52, 0, 0, NO, NO, ALL, AtOnce),
+    row(53, 0, 1, YES, NO, ALL, AtOnce),
+    row(54, 0, 2, YES, NO, ALL, AtOnce),
+    row(55, 0, 1, YES, NO, START, AtOnce),
+    row(57, 0, 1, YES, NO, START, AtOnce),
+    row(56, 0, 4, YES, NO, START, AtOnce),
+    // 6. Процессор и программа
+    row(61, 0, 0, NO, NO, ALL, AtOnce),
+    row(62, 0, 1, NO, NO, ALL, AtOnce),
+    row(63, 0, 4, YES, NO, ALL, AtOnce),
+    row(64, 0, 0, NO, NO, ALL, AtOnce),
+    row(65, 0, 0, NO, NO, ALL, AtOnce),
+    row(66, 0, 4, YES, NO, ALL, AtOnce),
+    // 7. Связь
+    row(71, 0, 0, NO, NO, NORMAL, AtOnce),
+    row(72, USB_TIMEOUT_MS, 0, NO, NO, ALL, AtOnce),
+    // 8. Калибровка
+    row(81, 0, 0, NO, YES, CAL_THROTTLE | CAL_GRIP, AtOnce),
+    row(82, 0, 0, NO, NO, CAL_THROTTLE, AtOnce),
+];
+
+/// Счётчик одной неисправности. Измерение и защита считают время одинаково, поэтому счётчик общий (MEAS-06, PROT-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FaultCounter {
+    count: u32,
+    good_cycles: u32,
+}
+
+impl FaultCounter {
+    /// Неисправности ещё не было.
+    pub const fn new() -> Self {
+        Self { count: 0, good_cycles: 0 }
+    }
+
+    /// Учесть один цикл. Ответ «да»: условие длится дольше допустимого (PROT-03, PROT-04).
+    pub fn update(&mut self, bad: bool, allowed_ms: u32, decay: Decay) -> bool {
+        if bad {
+            self.count = self.count.saturating_add(1).min(allowed_ms.saturating_add(1));
+        } else {
+            self.decrease(decay);
+        }
+        self.count > allowed_ms
+    }
+
+    /// Уменьшить счётчик в исправном цикле по правилу строки (PROT-04).
+    fn decrease(&mut self, decay: Decay) {
+        match decay {
+            AtOnce => self.count = 0,
+            Gradual => {
+                self.good_cycles = self.good_cycles.saturating_add(1);
+                if self.good_cycles >= FAULT_DECAY_CYCLES {
+                    self.good_cycles = 0;
+                    self.count = self.count.saturating_sub(1);
+                }
+            }
+            Never => {}
+        }
+    }
+
+    /// Сохранить на время сброса (STRT-05).
+    pub fn save(&self, to: &mut Writer) {
+        to.u32(self.count);
+        to.u32(self.good_cycles);
+    }
+
+    /// Восстановить после сброса (STRT-05).
+    pub fn load(from: &mut Reader) -> Option<Self> {
+        Some(Self { count: from.u32()?, good_cycles: from.u32()? })
+    }
+}
+
+/// Набор кодов неисправностей: один бит на код.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FaultCodes(u128);
+
+impl FaultCodes {
+    /// Добавить код в набор (PROT-15).
+    pub fn add(&mut self, code: u8) {
+        self.0 |= bit(code);
+    }
+
+    /// Есть ли код в наборе.
+    pub fn contains(self, code: u8) -> bool {
+        self.0 & bit(code) != 0
+    }
+
+    /// Все коды по возрастанию.
+    pub fn iter(self) -> impl Iterator<Item = u8> {
+        (0..128).filter(move |code| self.contains(*code))
+    }
+
+    /// Наибольший уровень среди строк с этими кодами (PROT-05).
+    pub fn highest_level(self) -> u8 {
+        FAULT_TABLE.iter().filter(|row| self.contains(row.code)).map(|row| row.level).max().unwrap_or(0)
+    }
+
+    /// Сохранить на время сброса (STRT-05).
+    pub fn save(self, to: &mut Writer) {
+        to.u128(self.0);
+    }
+
+    /// Восстановить после сброса (STRT-05).
+    pub fn load(from: &mut Reader) -> Option<Self> {
+        from.u128().map(Self)
+    }
+}
+
+/// Бит кода. У кода больше 127 бита нет: таких кодов в таблице не бывает.
+fn bit(code: u8) -> u128 {
+    1u128.checked_shl(u32::from(code)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Допустимо 10 мс: на 10-м плохом цикле ещё «нет», на 11-м «да», больше 11 счётчик не растёт.
+    #[test]
+    fn counter_fires_after_allowed_time() {
+        let mut counter = FaultCounter::default();
+        for _ in 0..10 {
+            assert!(!counter.update(true, 10, Gradual));
+        }
+        assert!(counter.update(true, 10, Gradual));
+        for _ in 0..100 {
+            counter.update(true, 10, Gradual);
+        }
+        assert_eq!(counter.count, 11);
+    }
+
+    /// Правило «сразу»: один исправный цикл обнуляет. «Никогда»: не меняется.
+    #[test]
+    fn counter_decay_rules() {
+        let mut at_once = FaultCounter { count: 5, good_cycles: 0 };
+        at_once.update(false, 10, AtOnce);
+        assert_eq!(at_once.count, 0);
+
+        let mut gradual = FaultCounter { count: 5, good_cycles: 0 };
+        for _ in 0..20 {
+            gradual.update(false, 10, Gradual);
+        }
+        assert_eq!(gradual.count, 3);
+
+        let mut never = FaultCounter { count: 1, good_cycles: 0 };
+        assert!(never.update(false, 0, Never));
+    }
+
+    /// Уровень 0 объяснять не нужно, а каждый уровень 2 и выше закреплён (архитектура, «Закреплённый уровень»).
+    #[test]
+    fn table_is_consistent() {
+        for row in &FAULT_TABLE {
+            assert!(row.level <= 4);
+            assert!(row.level < 2 || row.latched, "код {}", row.code);
+        }
+        let mut codes: Vec<u8> = FAULT_TABLE.iter().map(|row| row.code).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), FAULT_COUNT);
+    }
+
+    #[test]
+    fn codes_set() {
+        let mut codes = FaultCodes::default();
+        assert_eq!(codes.highest_level(), 0);
+        codes.add(12);
+        codes.add(54);
+        assert_eq!(codes.iter().collect::<Vec<_>>(), vec![12, 54]);
+        assert_eq!(codes.highest_level(), 2);
+    }
+}

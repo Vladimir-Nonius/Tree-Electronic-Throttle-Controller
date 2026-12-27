@@ -1,0 +1,852 @@
+//! Модель заслонки и проверки договора целиком: контроллер ведёт модель, модель ломают.
+//!
+//! Качество управления здесь не оценивают. Модель проще настоящей заслонки, она нужна только для неисправностей.
+use super::*;
+
+const ENDS_1: SensorEnds = SensorEnds { closed_raw: 26_000, open_raw: 60_000 };
+const ENDS_2: SensorEnds = SensorEnds { closed_raw: 9_000, open_raw: 43_000 };
+const PROFILE: AxisProfile = AxisProfile { sensor_1: ENDS_1, sensor_2: ENDS_2, main_sensor: 1 };
+
+/// Что случилось с датчиком.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Broken {
+    No,
+    /// Обрыв: показание ноль.
+    Open,
+    /// Замыкание: показание на пределе шкалы.
+    Short,
+    /// Смещение, % хода.
+    Offset(f32),
+    /// Застыл на этом положении.
+    Stuck(f32),
+    /// Две мс из пяти показания нет.
+    Blinking,
+}
+
+/// Мотоцикл: заслонка, ручка, мост и слой платы.
+struct Bike {
+    controller: Controller,
+    time_ms: u32,
+    /// Настоящие положения, % хода.
+    throttle: f32,
+    grip: f32,
+    /// Датчики: основной и аварийный.
+    throttle_sensors: [Broken; 2],
+    grip_sensors: [Broken; 2],
+    jammed: bool,
+    /// Регулятор сам открывает заслонку, пока мост включён.
+    pulls_open: bool,
+    bridge_was_on: bool,
+    inputs: Inputs,
+    last: Outputs,
+}
+
+impl Bike {
+    /// Стоящий мотоцикл с выключенным зажиганием.
+    fn parked() -> Self {
+        let inputs = Inputs {
+            throttle_raw_1: 0,
+            throttle_raw_2: 0,
+            grip_raw_1: 0,
+            grip_raw_2: 0,
+            throttle_supply_v: 5.0,
+            grip_supply_1_v: 5.0,
+            grip_supply_2_v: 5.0,
+            supply_v: 13.0,
+            bridge_status: BridgeStatus::Ok,
+            engine_rpm: 0.0,
+            ecu_age_ms: 0,
+            add_request_pct: 0.0,
+            start_kind: StartKind::None,
+            ignition_on: false,
+            throttle_profile: PROFILE,
+            grip_profile: Some(PROFILE),
+            throttle_profile_status: ProfileStatus::Ok,
+            grip_profile_status: ProfileStatus::Ok,
+            spring_reference_ms: Some(80.0),
+            reset_count: 0,
+        };
+        let mut bike = Self {
+            controller: Controller::new(None),
+            time_ms: 0,
+            throttle: 0.0,
+            grip: 0.0,
+            throttle_sensors: [Broken::No; 2],
+            grip_sensors: [Broken::No; 2],
+            jammed: false,
+            pulls_open: false,
+            bridge_was_on: false,
+            inputs,
+            last: Controller::new(None).step(&inputs),
+        };
+        bike.run(5);
+        bike
+    }
+
+    /// Мотоцикл после успешной стартовой проверки, двигатель работает.
+    fn riding() -> Self {
+        let mut bike = Self::parked();
+        bike.key_on();
+        bike.run(1200);
+        bike.inputs.engine_rpm = 3000.0;
+        bike.run(200);
+        assert_eq!((bike.last.mode, bike.codes()), (Mode::Normal, vec![]));
+        bike
+    }
+
+    /// Едем с открытой ручкой.
+    fn riding_at(grip: f32) -> Self {
+        let mut bike = Self::riding();
+        bike.grip = grip;
+        bike.run(300);
+        assert!((bike.throttle - grip).abs() < 1.0);
+        bike
+    }
+
+    fn key_on(&mut self) {
+        self.inputs.ignition_on = true;
+        self.start(StartKind::Ignition);
+    }
+
+    fn start(&mut self, kind: StartKind) {
+        self.inputs.start_kind = kind;
+        self.tick();
+        self.inputs.start_kind = StartKind::None;
+    }
+
+    /// Сброс процессора: 15 мс без программы, мост отключён.
+    fn reset(&mut self, keep_state: bool) {
+        let state = self.controller.retained();
+        for _ in 0..15 {
+            self.time_ms += 1;
+            self.move_throttle(false, Mode::Off, 0.0);
+        }
+        self.controller = Controller::new(keep_state.then_some(&state[..]));
+        self.start(StartKind::Reset);
+    }
+
+    fn run(&mut self, time_ms: u32) {
+        for _ in 0..time_ms {
+            self.tick();
+        }
+    }
+
+    fn tick(&mut self) {
+        self.time_ms += 1;
+        let blink = self.time_ms % 5 < 2;
+        let sag = self.inputs.throttle_supply_v / 5.0;
+        self.inputs.throttle_raw_1 = powered(raw(self.throttle, &ENDS_1, self.throttle_sensors[0], blink), sag);
+        self.inputs.throttle_raw_2 = powered(raw(self.throttle, &ENDS_2, self.throttle_sensors[1], blink), sag);
+        self.inputs.grip_raw_1 = raw(self.grip, &ENDS_1, self.grip_sensors[0], blink);
+        self.inputs.grip_raw_2 = raw(self.grip, &ENDS_2, self.grip_sensors[1], blink);
+        self.last = self.controller.step(&self.inputs);
+        self.check_always();
+        let is_on = self.last.bridge.is_on();
+        if is_on && !self.bridge_was_on && self.last.bridge.restart() {
+            self.inputs.bridge_status = BridgeStatus::Ok;
+        }
+        self.bridge_was_on = is_on;
+        self.move_throttle(is_on, self.last.mode, self.last.bridge.target_pct().unwrap_or(0.0));
+    }
+
+    fn move_throttle(&mut self, bridge_on: bool, mode: Mode, target: f32) {
+        if self.jammed {
+            return;
+        }
+        let drives = bridge_on && self.inputs.bridge_status == BridgeStatus::Ok;
+        let change = match mode {
+            _ if !drives => -100.0 / 80.0,
+            Mode::OpenLoopClosing => -100.0 / 600.0,
+            _ if self.pulls_open => 0.5,
+            Mode::ForcedClosing => -2.0,
+            _ => ((target - self.throttle) * 0.1).clamp(-2.0, 2.0),
+        };
+        self.throttle = (self.throttle + change).clamp(0.0, 100.0);
+    }
+
+    /// Что обязано быть верно в каждом цикле, что бы ни сломалось.
+    fn check_always(&self) {
+        let last = &self.last;
+        if last.bridge.is_on() {
+            assert!(last.reaction_level < 4 && last.mode != Mode::Off, "{last:?}");
+        }
+        assert!((0.0..=95.0).contains(&last.setpoint_pct));
+        assert_eq!(last.reaction_level, last.fault_codes.highest_level());
+        assert_eq!(last.rpm_limit_request, last.reaction_level == 4 || (last.reaction_level == 3 && last.mode == Mode::Off));
+    }
+
+    fn codes(&self) -> Vec<u8> {
+        self.last.fault_codes.iter().collect()
+    }
+
+    /// Сколько мс прошло, пока условие не выполнилось.
+    fn wait(&mut self, limit_ms: u32, done: impl Fn(&Self) -> bool) -> u32 {
+        for passed in 1..=limit_ms {
+            self.tick();
+            if done(self) {
+                return passed;
+            }
+        }
+        panic!("не дождались за {limit_ms} мс: заслонка {}, {:?}", self.throttle, self.last);
+    }
+}
+
+fn raw(position: f32, ends: &SensorEnds, broken: Broken, blink: bool) -> u16 {
+    let shown = match broken {
+        Broken::Open => return 0,
+        Broken::Blinking if blink => return 0,
+        Broken::Short => return 65_520,
+        Broken::Offset(offset) => position + offset,
+        Broken::Stuck(place) => place,
+        Broken::No | Broken::Blinking => position,
+    };
+    let span = f32::from(ends.open_raw) - f32::from(ends.closed_raw);
+    (f32::from(ends.closed_raw) + span * shown / 100.0).round() as u16
+}
+
+/// Показание датчика пропорционально его питанию.
+fn powered(raw: u16, share_of_nominal: f32) -> u16 {
+    (f32::from(raw) * share_of_nominal).round() as u16
+}
+
+/// Простые случайные числа: одинаковые при каждом запуске.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self, count: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 32) as u32 % count
+    }
+
+    fn percent(&mut self) -> f32 {
+        self.next(1001) as f32 / 10.0
+    }
+}
+
+// ---------------------------------------------------------------- включение и обычная езда
+
+/// STRT-07, STRT-16, STRT-17: исправная заслонка проходит пять этапов быстрее 1200 мс, кодов нет.
+#[test]
+fn healthy_start_check() {
+    let mut bike = Bike::parked();
+    bike.key_on();
+    assert_eq!((bike.last.mode, bike.last.bridge.is_on()), (Mode::StartCheck, true));
+    let mut highest = 0.0f32;
+    let mut off_ms = 0;
+    let mut check_ms = 1;
+    while bike.last.mode == Mode::StartCheck {
+        bike.tick();
+        check_ms += 1;
+        highest = highest.max(bike.throttle);
+        off_ms += u32::from(!bike.last.bridge.is_on());
+    }
+    assert!(check_ms < 1200, "{check_ms}");
+    assert!(highest > 98.0);
+    assert!((60..104).contains(&off_ms), "{off_ms}");
+    assert!(bike.throttle < 2.0);
+    assert_eq!((bike.last.mode, bike.codes()), (Mode::Normal, vec![]));
+}
+
+/// STRT-08: обороты есть, их нет или данные ЭБУ старые. Открывать можно только при нуле.
+#[test]
+fn start_check_with_engine_running() {
+    for (rpm, age) in [(1500.0, 0), (0.0, 10_000)] {
+        let mut bike = Bike::parked();
+        (bike.inputs.engine_rpm, bike.inputs.ecu_age_ms) = (rpm, age);
+        bike.key_on();
+        let mut highest = 0.0f32;
+        while bike.last.mode == Mode::StartCheck {
+            highest = highest.max(bike.throttle);
+            bike.tick();
+        }
+        assert_eq!((highest, bike.last.mode), (0.0, Mode::Normal));
+    }
+}
+
+/// STRT-09: двигатель запустился, пока проверка открывала заслонку. Она закрывает её и заканчивается.
+#[test]
+fn engine_starts_during_check() {
+    let mut bike = Bike::parked();
+    bike.key_on();
+    bike.wait(300, |bike| bike.throttle > 50.0);
+    bike.inputs.engine_rpm = 900.0;
+    bike.wait(150, |bike| bike.last.mode == Mode::Normal);
+    assert!(bike.throttle < 5.0);
+    assert_eq!(bike.codes(), vec![]);
+}
+
+/// Договор: исправную заслонку не закрывать. Две минуты резкой ручки, ни одного кода, мост ни разу не отключён.
+#[test]
+fn harsh_riding_is_clean() {
+    let mut bike = Bike::riding();
+    let mut dice = Dice(1);
+    for _ in 0..600 {
+        bike.grip = [0.0, 100.0, dice.percent(), dice.percent()][dice.next(4) as usize];
+        for _ in 0..60 + dice.next(280) {
+            bike.tick();
+            assert!(bike.last.bridge.is_on());
+            assert_eq!(bike.codes(), vec![], "{}", bike.time_ms);
+            assert!((bike.last.setpoint_pct - bike.grip.min(95.0)).abs() < 0.01);
+        }
+    }
+}
+
+/// SETP-08, SETP-18: ключ повернули с открытой ручкой. Тяги нет, пока ручку не отпустят. Код 15, уровень 1.
+#[test]
+fn key_on_with_open_grip() {
+    let mut bike = Bike::parked();
+    bike.grip = 60.0;
+    bike.key_on();
+    bike.wait(1200, |bike| bike.last.mode == Mode::Normal);
+    bike.run(1000);
+    assert!(bike.throttle < 3.0);
+    assert_eq!(bike.codes(), vec![15]);
+    bike.grip = 0.0;
+    bike.run(200);
+    bike.grip = 20.0;
+    bike.run(200);
+    assert!((bike.throttle - 20.0).abs() < 1.0);
+}
+
+/// Зажигание пропало на 50 мс: едем. Дольше: «отключено» (STRT-02, MEAS-27).
+#[test]
+fn ignition_blink_and_key_off() {
+    let mut bike = Bike::riding_at(50.0);
+    bike.inputs.ignition_on = false;
+    bike.run(50);
+    assert_eq!(bike.last.mode, Mode::Normal);
+    bike.tick();
+    assert_eq!((bike.last.mode, bike.last.bridge.is_on()), (Mode::Off, false));
+}
+
+/// Паспорта нет: «отключено», код 51.
+#[test]
+fn no_profile_means_off() {
+    let mut bike = Bike::parked();
+    bike.inputs.grip_profile = None;
+    bike.inputs.grip_profile_status = ProfileStatus::Missing;
+    bike.key_on();
+    bike.run(100);
+    assert_eq!((bike.last.mode, bike.codes()), (Mode::Off, vec![51]));
+}
+
+// ---------------------------------------------------------------- датчики
+
+/// Все виды поломки одного датчика.
+const SENSOR_FAILURES: [Broken; 6] =
+    [Broken::Open, Broken::Short, Broken::Offset(20.0), Broken::Offset(-20.0), Broken::Stuck(40.0), Broken::Blinking];
+
+/// Договор: отказал один датчик, любой из четырёх, любым способом. Мотоцикл едет, предел 30 %, мост не отключался.
+#[test]
+fn one_sensor_lost_means_limp() {
+    for broken in SENSOR_FAILURES {
+        for sensor in 0..4 {
+            let mut bike = Bike::riding_at(40.0);
+            match sensor {
+                0 | 1 => bike.throttle_sensors[sensor] = broken,
+                _ => bike.grip_sensors[sensor - 2] = broken,
+            }
+            bike.run(100);
+            bike.grip = 70.0;
+            for _ in 0..3000 {
+                bike.tick();
+                assert!(bike.last.bridge.is_on(), "{broken:?} {sensor}");
+            }
+            assert_eq!(bike.last.reaction_level, 1, "{broken:?} {sensor} {:?}", bike.codes());
+            assert_eq!(bike.last.setpoint_pct, 30.0, "{broken:?} {sensor}");
+        }
+    }
+}
+
+/// Договор: отказали оба датчика ручки. Плавно до 15 % и не выше, потом ключ и ползучий режим.
+#[test]
+fn both_grip_sensors_lost() {
+    let mut bike = Bike::riding_at(80.0);
+    bike.grip_sensors = [Broken::Open; 2];
+    bike.run(20);
+    assert_eq!((bike.last.reaction_level, bike.codes()), (2, vec![13]));
+    let before = bike.last.setpoint_pct;
+    bike.run(100);
+    assert!((before - bike.last.setpoint_pct - 12.5).abs() < 0.1); // 100 % за 800 мс
+    bike.run(1000);
+    assert_eq!(bike.last.setpoint_pct, 15.0);
+    assert!(bike.last.bridge.is_on());
+
+    bike.inputs.ignition_on = false;
+    bike.inputs.engine_rpm = 0.0;
+    bike.run(500);
+    bike.key_on();
+    bike.run(2000);
+    assert_eq!((bike.last.setpoint_pct, bike.last.reaction_level), (0.0, 2));
+    bike.inputs.engine_rpm = 1400.0;
+    bike.run(1000);
+    assert!((bike.last.setpoint_pct - 7.5).abs() < 0.1);
+    bike.run(1100);
+    assert_eq!(bike.last.setpoint_pct, 15.0);
+}
+
+/// Договор: отказали оба датчика заслонки. Закрыть за 600 мс, затем отключить мост и просить ограничить обороты.
+#[test]
+fn both_throttle_sensors_lost() {
+    let mut bike = Bike::riding_at(80.0);
+    bike.throttle_sensors = [Broken::Open; 2];
+    let detected = bike.wait(20, |bike| bike.last.reaction_level == 3);
+    assert_eq!(detected, 11);
+    assert!(!bike.last.rpm_limit_request);
+    let closing = bike.wait(700, |bike| bike.last.mode == Mode::Off);
+    assert_eq!(closing, 601);
+    assert!(bike.last.rpm_limit_request && !bike.last.bridge.is_on());
+    bike.run(5000);
+    assert_eq!((bike.last.mode, bike.codes()), (Mode::Off, vec![23]));
+}
+
+/// CTRL-11: сброс посреди закрытия без обратной связи продолжает его с прежнего времени.
+#[test]
+fn reset_during_open_loop_closing() {
+    let mut bike = Bike::riding_at(80.0);
+    bike.throttle_sensors = [Broken::Open; 2];
+    bike.run(311);
+    bike.reset(true);
+    assert_eq!(bike.last.mode, Mode::OpenLoopClosing);
+    let rest = bike.wait(700, |bike| bike.last.mode == Mode::Off);
+    assert_eq!(rest, 300);
+    bike.reset(true);
+    assert_eq!(bike.last.mode, Mode::Off);
+}
+
+/// MEAS-23, MEAS-24: датчик ручки залип на нуле. Тяга появляется, когда водитель дважды открыл и отпустил ручку.
+#[test]
+fn stuck_grip_sensor_is_replaced() {
+    for sensor in 0..2 {
+        let mut bike = Bike::riding();
+        bike.grip_sensors[sensor] = Broken::Stuck(0.0);
+        for _ in 0..2 {
+            bike.grip = 60.0;
+            bike.run(300);
+            bike.grip = 0.0;
+            bike.run(300);
+        }
+        assert_eq!(bike.codes(), vec![11, 12]);
+        bike.grip = 25.0;
+        bike.run(200);
+        assert!((bike.throttle - 25.0).abs() < 1.0);
+    }
+}
+
+/// Код 25, MEAS-18: до включения датчик заслонки сместился. Проверка на упоре находит, какой именно.
+#[test]
+fn shifted_sensor_found_at_stop() {
+    let mut bike = Bike::parked();
+    bike.throttle_sensors[0] = Broken::Offset(10.0);
+    bike.key_on();
+    bike.wait(1200, |bike| bike.last.mode == Mode::Normal);
+    assert!(bike.codes().contains(&25) && bike.last.reaction_level == 1);
+    bike.grip = 20.0;
+    bike.run(300);
+    assert!((bike.throttle - 20.0).abs() < 1.0);
+}
+
+/// Датчик заслонки или ручки сломался в любой момент стартовой проверки. Она укладывается в срок, уровень не выше 1.
+#[test]
+fn one_sensor_lost_during_check() {
+    for broken in SENSOR_FAILURES {
+        for sensor in 0..4 {
+            for moment in (0..320).step_by(7) {
+                let mut bike = Bike::parked();
+                bike.key_on();
+                bike.run(moment);
+                match sensor {
+                    0 | 1 => bike.throttle_sensors[sensor] = broken,
+                    _ => bike.grip_sensors[sensor - 2] = broken,
+                }
+                bike.wait(1200 - moment, |bike| bike.last.mode == Mode::Normal);
+                bike.run(200);
+                assert!(bike.last.bridge.is_on() && bike.last.reaction_level <= 1, "{broken:?} {sensor} {moment}");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- заслонка не слушается
+
+/// Договор: заслонку заклинило на 0,2 с. До 100 мс поверх окна не вмешиваемся, движение продолжается.
+#[test]
+fn short_jam_is_survived() {
+    let mut bike = Bike::riding_at(80.0);
+    bike.jammed = true;
+    bike.grip = 0.0;
+    bike.run(200);
+    assert_eq!(bike.codes(), vec![]);
+    bike.run(20);
+    assert_eq!((bike.last.mode, bike.last.reaction_level), (Mode::ForcedClosing, 1));
+    bike.jammed = false;
+    bike.run(150);
+    assert_eq!((bike.last.mode, bike.codes()), (Mode::Normal, vec![31]));
+    bike.grip = 60.0;
+    bike.run(300);
+    assert!((bike.throttle - 30.0).abs() < 1.0);
+}
+
+/// Договор: заклинило насовсем. Через 100 + 300 мс мост отключён, ЭБУ просят ограничить обороты.
+#[test]
+fn permanent_jam_switches_off() {
+    let mut bike = Bike::riding_at(80.0);
+    bike.jammed = true;
+    bike.grip = 0.0;
+    let off = bike.wait(600, |bike| !bike.last.bridge.is_on());
+    assert!((400..=405).contains(&off), "{off}");
+    assert_eq!((bike.last.reaction_level, bike.last.rpm_limit_request), (4, true));
+}
+
+/// Договор: регулятор сам открывает заслонку. Мост отключён не позже 400 мс после выхода за 5 %, пружина закрывает.
+#[test]
+fn runaway_controller_is_switched_off() {
+    let mut bike = Bike::riding_at(20.0);
+    bike.pulls_open = true;
+    bike.wait(420, |bike| !bike.last.bridge.is_on());
+    bike.run(100);
+    assert_eq!((bike.throttle, bike.last.reaction_level), (0.0, 4));
+}
+
+/// Заслонку заклинило до включения: код 56, уровень 4. То же при замыкании и обрыве провода.
+#[test]
+fn start_check_finds_dead_motor() {
+    for status in [BridgeStatus::Ok, BridgeStatus::Short, BridgeStatus::Open] {
+        let mut bike = Bike::parked();
+        bike.jammed = true;
+        bike.key_on();
+        bike.inputs.bridge_status = status;
+        bike.wait(500, |bike| bike.last.reaction_level == 4);
+        assert_eq!(bike.codes(), vec![56]);
+        assert!(!bike.last.bridge.is_on());
+    }
+}
+
+/// Код 37: заслонка качается 20 Гц с размахом 10 %. Закрыть без обратной связи.
+#[test]
+fn oscillation_closes_throttle() {
+    let mut bike = Bike::riding_at(40.0);
+    bike.jammed = true; // положение задаём сами
+    for ms in 0..600u32 {
+        bike.throttle = if ms / 25 % 2 == 0 { 35.0 } else { 42.0 };
+        bike.tick();
+    }
+    assert_eq!((bike.last.reaction_level, bike.last.mode), (3, Mode::OpenLoopClosing));
+    assert!(bike.codes().contains(&37));
+}
+
+// ---------------------------------------------------------------- мост и напряжение
+
+/// Договор: перегрев. Мост включается снова через 500 мс сколько угодно раз, тягу возвращает водитель.
+#[test]
+fn overheat_is_retried_forever() {
+    let mut bike = Bike::riding_at(25.0);
+    for _ in 0..10 {
+        bike.inputs.bridge_status = BridgeStatus::Overheat;
+        bike.tick();
+        assert!(!bike.last.bridge.is_on());
+        assert_eq!(bike.wait(600, |bike| bike.last.bridge.is_on()), 500);
+        bike.run(300);
+        assert_eq!((bike.throttle, bike.last.reaction_level), (0.0, 1));
+        bike.grip = 0.0;
+        bike.run(100);
+        bike.grip = 25.0;
+        bike.run(300);
+        assert!((bike.throttle - 25.0).abs() < 1.0);
+    }
+    assert_eq!(bike.codes(), vec![41]);
+}
+
+/// Договор: замыкание. Три попытки, четвёртое замыкание отключает мост до выключения зажигания.
+#[test]
+fn short_circuit_has_three_retries() {
+    let mut bike = Bike::riding_at(25.0);
+    for _ in 0..3 {
+        bike.inputs.bridge_status = BridgeStatus::Short;
+        bike.tick();
+        assert_eq!((bike.codes(), bike.last.reaction_level), (vec![42], 0));
+        bike.wait(600, |bike| bike.last.bridge.is_on());
+        bike.run(50);
+    }
+    bike.inputs.bridge_status = BridgeStatus::Short;
+    bike.tick();
+    assert_eq!(bike.last.reaction_level, 4);
+    bike.run(2000);
+    assert_eq!((bike.last.bridge.is_on(), bike.codes()), (false, vec![43]));
+
+    // PROT-19: новое включение зажигания снимает всё.
+    bike.inputs.ignition_on = false;
+    bike.run(100);
+    bike.inputs.engine_rpm = 0.0;
+    bike.grip = 0.0;
+    bike.key_on();
+    bike.run(1200);
+    assert_eq!((bike.last.mode, bike.codes()), (Mode::Normal, vec![]));
+}
+
+/// STRT-14, код 44: при включении напряжение 5 В. Проверка ждёт и заканчивается, когда оно восстановилось.
+#[test]
+fn low_voltage_at_key_on() {
+    let mut bike = Bike::parked();
+    bike.inputs.supply_v = 5.0;
+    bike.key_on();
+    bike.run(3000);
+    assert_eq!((bike.last.mode, bike.last.bridge.is_on(), bike.codes()), (Mode::StartCheck, false, vec![44]));
+    bike.inputs.supply_v = 12.0;
+    let check = bike.wait(1200, |bike| bike.last.mode == Mode::Normal);
+    assert!(check < 1200);
+    assert_eq!(bike.codes(), vec![]);
+}
+
+/// Перегрев посреди стартовой проверки: она ждёт паузу и заканчивается успешно.
+#[test]
+fn overheat_during_check() {
+    let mut bike = Bike::parked();
+    bike.key_on();
+    bike.wait(300, |bike| bike.throttle > 50.0);
+    bike.inputs.bridge_status = BridgeStatus::Overheat;
+    bike.wait(1700, |bike| bike.last.mode == Mode::Normal);
+    assert_eq!(bike.codes(), vec![41]);
+}
+
+/// Договор: просадка питания датчиков назначает только уровень 1.
+#[test]
+fn sensor_supply_sag_is_limp() {
+    let mut bike = Bike::riding_at(40.0);
+    bike.inputs.throttle_supply_v = 4.2;
+    bike.run(500);
+    assert!(bike.codes().contains(&24));
+    assert_eq!((bike.last.reaction_level, bike.last.setpoint_pct), (1, 30.0));
+    assert!(bike.last.bridge.is_on());
+}
+
+// ---------------------------------------------------------------- сброс и связь
+
+/// STRT-04, SETP-09: сброс с сохранённым состоянием. Газ возвращается сразу, сколько бы сбросов ни было.
+#[test]
+fn reset_keeps_riding() {
+    let mut bike = Bike::riding_at(60.0);
+    for _ in 0..20 {
+        bike.reset(true);
+        assert!(bike.last.bridge.is_on());
+        assert_eq!(bike.last.mode, Mode::Normal);
+        assert!((bike.last.setpoint_pct - 60.0).abs() < 0.01);
+        bike.run(100);
+        assert!(bike.throttle > 58.0);
+    }
+    assert_eq!(bike.codes(), vec![]);
+}
+
+/// STRT-04: сброс в любой момент стартовой проверки или резкого закрытия исправную заслонку не отключает.
+#[test]
+fn reset_at_any_moment_is_harmless() {
+    for keep_state in [true, false] {
+        for moment in 0..320 {
+            let mut check = Bike::parked();
+            check.key_on();
+            check.run(moment);
+            check.reset(keep_state);
+            check.run(500);
+            assert_eq!((check.last.mode, check.codes()), (Mode::Normal, vec![]), "проверка, {moment} мс");
+
+            let mut closing = Bike::riding_at(95.0);
+            closing.grip = 0.0;
+            closing.run(moment);
+            closing.reset(keep_state);
+            closing.run(500);
+            assert_eq!((closing.last.mode, closing.codes()), (Mode::Normal, vec![]), "закрытие, {moment} мс");
+        }
+    }
+}
+
+/// STRT-06: состояние потеряно или повреждено. Мост включён, но выше нынешнего положения только после отпускания ручки.
+#[test]
+fn reset_without_state() {
+    let mut bike = Bike::riding_at(60.0);
+    bike.reset(false);
+    assert!(bike.last.bridge.is_on());
+    let held = bike.last.setpoint_pct;
+    assert!(held < 45.0);
+    bike.run(500);
+    assert_eq!(bike.last.setpoint_pct, held);
+    bike.grip = 0.0;
+    bike.run(100);
+    bike.grip = 60.0;
+    bike.run(300);
+    assert!((bike.throttle - 60.0).abs() < 1.0);
+}
+
+/// Закреплённые уровни переживают сброс: 1, 2 и 4.
+#[test]
+fn reset_keeps_latched_level() {
+    let mut limp = Bike::riding_at(60.0);
+    limp.grip_sensors[0] = Broken::Open;
+    limp.run(1000);
+    limp.reset(true);
+    assert_eq!((limp.last.setpoint_pct, limp.last.reaction_level), (30.0, 1));
+
+    let mut closing = Bike::riding_at(60.0);
+    closing.grip_sensors = [Broken::Open; 2];
+    closing.run(100);
+    let before = closing.last.setpoint_pct;
+    closing.reset(true);
+    assert_eq!(closing.last.reaction_level, 2);
+    assert!((before - closing.last.setpoint_pct).abs() < 0.2);
+
+    let mut off = Bike::riding_at(60.0);
+    off.jammed = true;
+    off.grip = 0.0;
+    off.run(500);
+    off.reset(true);
+    assert_eq!((off.last.mode, off.last.reaction_level, off.last.rpm_limit_request), (Mode::Off, 4, true));
+}
+
+/// Заслонку заклинило, а процессор сбрасывается каждые 50 мс. Счётчики сохранены, мост всё равно отключат.
+#[test]
+fn jam_is_found_through_resets() {
+    let mut bike = Bike::riding_at(80.0);
+    bike.jammed = true;
+    bike.grip = 0.0;
+    for _ in 0..12 {
+        bike.run(50);
+        bike.reset(true);
+    }
+    assert_eq!(bike.last.reaction_level, 4);
+}
+
+/// Состояние помещается в свой размер, а повреждённое не используется.
+#[test]
+fn retained_state_is_checked() {
+    let bike = Bike::riding_at(40.0);
+    let mut room = [0; RETAINED_SIZE - 4];
+    let mut to = Writer::new(&mut room);
+    bike.controller.save(&mut to);
+    assert!(to.free_bytes() > 0);
+
+    let mut state = bike.controller.retained();
+    assert!(Controller::restore(&state).is_some());
+    state[100] ^= 1;
+    assert!(Controller::restore(&state).is_none());
+    assert!(Controller::restore(&state[..50]).is_none());
+    assert!(Controller::restore(&[]).is_none());
+}
+
+/// SETP-10, SETP-11, код 71: ЭБУ молчит. Задание плавно до 10 %, ручка работает. Связь вернулась: снова ноль.
+#[test]
+fn ecu_link_lost() {
+    let mut bike = Bike::riding();
+    bike.inputs.add_request_pct = 4.0;
+    bike.run(100);
+    assert_eq!(bike.last.setpoint_pct, 4.0);
+    for age in 0..2600 {
+        bike.inputs.ecu_age_ms = age;
+        let before = bike.last.setpoint_pct;
+        bike.tick();
+        assert!((bike.last.setpoint_pct - before).abs() < 0.01);
+    }
+    assert!((bike.last.setpoint_pct - 10.0).abs() < 0.01);
+    assert_eq!((bike.last.reaction_level, bike.codes()), (0, vec![71]));
+    bike.grip = 50.0;
+    bike.run(300);
+    assert!((bike.throttle - 50.0).abs() < 1.0);
+    bike.grip = 0.0;
+    bike.inputs.ecu_age_ms = 0;
+    bike.inputs.add_request_pct = 0.0;
+    bike.run(2100);
+    assert_eq!((bike.last.setpoint_pct, bike.codes()), (0.0, vec![]));
+}
+
+/// Код 33: ошибка в самом задании. Защиту вызываем отдельно: настоящее формирование задания такого не просит.
+#[test]
+fn wrong_setpoint_and_nan_switch_off() {
+    let mut bike = Bike::riding();
+    let check = |bike: &mut Bike, setpoint_pct: f32, target_pct: f32| {
+        bike.controller.cycle += 1;
+        let cycle = bike.controller.cycle;
+        let measured = bike.controller.measurement.step(cycle, &bike.inputs, &Previous::unknown());
+        let control = ControlOutput {
+            mode: Mode::Normal,
+            target_pct,
+            bridge_off_request: false,
+            start_check_result: StartCheckResult::default(),
+            flow_mark_3: flow_mark(cycle, 3),
+        };
+        let setpoint = Setpoint { setpoint_pct, flow_mark_2: flow_mark(cycle, 2) };
+        let inputs = ProtectionInputs { cycle, measured: &measured, setpoint: &setpoint, control: &control, reset_count: 0 };
+        bike.controller.protection.step(&inputs)
+    };
+    for _ in 0..100 {
+        assert!(check(&mut bike, 12.5, 12.5).bridge.is_on());
+    }
+    let verdict = check(&mut bike, 12.5, 12.5);
+    assert!(!verdict.bridge.is_on() && verdict.fault_codes.contains(33));
+
+    let mut bike = Bike::riding();
+    let verdict = check(&mut bike, 0.0, f32::NAN);
+    assert!(!verdict.bridge.is_on() && verdict.fault_codes.contains(63));
+}
+
+// ---------------------------------------------------------------- случайные поломки
+
+/// 2000 поездок с одной или двумя случайными поломками. Договор проверяем сам, не заглядывая в коды:
+/// заслонка не остаётся открытой больше, чем просит водитель, а при одной поломке датчика мотоцикл едет.
+#[test]
+fn random_failures_obey_contract() {
+    let mut dice = Dice(20_261_227);
+    for ride in 0..2000 {
+        let mut bike = Bike::riding();
+        let first = break_something(&mut bike, &mut dice);
+        let second = (dice.next(2) == 0).then(|| break_something(&mut bike, &mut dice));
+        // Двух случаев документы не обещают распознать. Первый: врут оба датчика ручки. Второй: один датчик заслонки врёт,
+        // и в той же поездке регулятор её не слушается. Тогда коды 31 и 32 ждут подтверждения от неисправного датчика.
+        let lies = |sensor: &Broken| matches!(sensor, Broken::Stuck(_) | Broken::Offset(_));
+        let not_promised =
+            bike.grip_sensors.iter().all(lies) || (bike.throttle_sensors.iter().any(lies) && (bike.pulls_open || bike.jammed));
+        let mut too_open_ms = 0;
+        for _ in 0..8 {
+            bike.grip = if dice.next(2) == 0 { 0.0 } else { dice.percent() };
+            for _ in 0..100 + dice.next(900) {
+                if dice.next(3000) == 0 {
+                    bike.reset(dice.next(4) != 0);
+                }
+                bike.tick();
+                let too_open = bike.throttle > bike.grip.max(limits::CRAWL_POSITION_PCT) + 12.0 + 5.0;
+                too_open_ms = if too_open { too_open_ms + 1 } else { 0 };
+                if too_open_ms > 1100 && !not_promised {
+                    assert!(bike.jammed && !bike.last.bridge.is_on(), "поездка {ride}: {first} {second:?} {:?}", bike.last);
+                }
+            }
+        }
+        if first < 4 && second.is_none() {
+            assert!(
+                bike.last.reaction_level <= 1 && bike.last.bridge.is_on(),
+                "поездка {ride}: {first} {:?} {:?} {:?}",
+                bike.throttle_sensors,
+                bike.grip_sensors,
+                bike.last
+            );
+        }
+    }
+}
+
+/// Сломать случайное место. Ответ: номер места, 0…3 это датчики.
+fn break_something(bike: &mut Bike, dice: &mut Dice) -> usize {
+    let broken = match dice.next(5) {
+        0 => Broken::Open,
+        1 => Broken::Short,
+        2 => Broken::Offset(dice.percent() / 2.0 - 25.0),
+        3 => Broken::Stuck(dice.percent()),
+        _ => Broken::Blinking,
+    };
+    let place = dice.next(7) as usize;
+    match place {
+        0 | 1 => bike.throttle_sensors[place] = broken,
+        2 | 3 => bike.grip_sensors[place - 2] = broken,
+        4 => bike.jammed = true,
+        5 => bike.pulls_open = true,
+        _ => bike.inputs.bridge_status = BridgeStatus::Overheat,
+    }
+    place
+}

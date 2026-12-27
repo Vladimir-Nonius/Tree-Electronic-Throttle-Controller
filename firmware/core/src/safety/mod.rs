@@ -1,0 +1,387 @@
+//! Безопасность заслонки: измерение, формирование задания, управление без регулятора, защита (`docs/contract.ru.md`).
+//!
+//! Раз в миллисекунду главный цикл [`Controller::step`] вызывает функции по порядку:
+//!
+//! ```text
+//! измерение ──► формирование задания ──► управление ──► защита ──► мост
+//!     ▲                  ▲                    ▲            │
+//!     └──────────────────┴────────────────────┴────────────┘  уровень, коды, время отключения моста: из прошлого цикла
+//! ```
+//!
+//! | файл | дело |
+//! |---|---|
+//! | `limits` | все числа реестра |
+//! | `faults` | таблица неисправностей и счётчик строки |
+//! | `measurement` | где заслонка и ручка и можно ли этому верить |
+//! | `setpoint` | на сколько открыть заслонку |
+//! | `modes` | режим и стартовая проверка |
+//! | `protection` | неисправности, уровень реакции, мост |
+//! | `retained` | укладка сохранённого состояния в байты |
+//!
+//! Регулятора здесь нет. Вместо напряжения мотора управление передаёт положение, куда вести заслонку.
+//!
+//! Команду мосту создаёт только защита (PROT-09). Другой файл собрать её не может, это запрещает компилятор:
+//!
+//! ```compile_fail,E0451
+//! use tetc_core::safety::protection::BridgeCommand;
+//! let forged = BridgeCommand { target_pct: Some(50.0), restart: false };
+//! ```
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::unreachable
+    )
+)]
+
+pub mod faults;
+pub mod limits;
+pub mod measurement;
+pub mod modes;
+pub mod protection;
+pub mod retained;
+pub mod setpoint;
+
+#[cfg(test)]
+mod model_tests;
+
+use faults::FaultCodes;
+use measurement::Measurement;
+use modes::Control;
+use protection::{BridgeCommand, Protection, ProtectionInputs};
+use retained::{Reader, Writer, checksum};
+use setpoint::SetpointGenerator;
+
+// ---------------------------------------------------------------- вход от слоя платы
+
+/// Что мост говорит о себе.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeStatus {
+    Ok,
+    Overheat,
+    Short,
+    Open,
+    Undervoltage,
+}
+
+/// Событие старта, действует один цикл. Первое включение видно по состоянию паспорта `Missing`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartKind {
+    None,
+    Ignition,
+    Reset,
+}
+
+/// Состояние паспорта в энергонезависимой памяти.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileStatus {
+    Ok,
+    OneCopyDamaged,
+    BothCopiesDamaged,
+    Missing,
+}
+
+/// Показания одного датчика на двух упорах.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SensorEnds {
+    pub closed_raw: u16,
+    pub open_raw: u16,
+}
+
+/// Паспорт оси: упоры двух датчиков и номер основного датчика, 1 или 2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisProfile {
+    pub sensor_1: SensorEnds,
+    pub sensor_2: SensorEnds,
+    pub main_sensor: u8,
+}
+
+/// Всё, что слой платы передаёт за один цикл. Имена как в реестре.
+#[derive(Clone, Copy, Debug)]
+pub struct Inputs {
+    pub throttle_raw_1: u16,
+    pub throttle_raw_2: u16,
+    pub grip_raw_1: u16,
+    pub grip_raw_2: u16,
+    pub throttle_supply_v: f32,
+    pub grip_supply_1_v: f32,
+    pub grip_supply_2_v: f32,
+    pub supply_v: f32,
+    pub bridge_status: BridgeStatus,
+    pub engine_rpm: f32,
+    /// Возраст данных ЭБУ, мс.
+    pub ecu_age_ms: u32,
+    pub add_request_pct: f32,
+    pub start_kind: StartKind,
+    pub ignition_on: bool,
+    pub throttle_profile: AxisProfile,
+    pub grip_profile: Option<AxisProfile>,
+    pub throttle_profile_status: ProfileStatus,
+    pub grip_profile_status: ProfileStatus,
+    /// Образец износа: за сколько пружина закрывала новую заслонку, мс. Нет образца, нет и проверки.
+    pub spring_reference_ms: Option<f32>,
+    pub reset_count: u32,
+}
+
+// ---------------------------------------------------------------- что передают друг другу функции
+
+/// Положение оси, заслонки или ручки, % хода.
+///
+/// `main_pct` и `backup_pct`: положение по основному и по аварийному датчику. `None` означает «недостоверно в этом цикле».
+/// `pct`: положение оси, последнее достоверное. `None` означает, что достоверного положения ещё не было.
+/// `valid`: можно ли верить `pct`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AxisReading {
+    pub main_pct: Option<f32>,
+    pub backup_pct: Option<f32>,
+    pub pct: Option<f32>,
+    pub valid: bool,
+}
+
+impl AxisReading {
+    /// Есть достоверный датчик, и по каждому достоверному датчику условие выполнено (коды 31, 32).
+    pub fn every_valid_sensor(&self, condition: impl Fn(f32) -> bool) -> bool {
+        match (self.main_pct, self.backup_pct) {
+            (Some(main), Some(backup)) => condition(main) && condition(backup),
+            (Some(only), None) | (None, Some(only)) => condition(only),
+            (None, None) => false,
+        }
+    }
+}
+
+/// Ноль ручки газа.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GripZeroStatus {
+    /// Принят.
+    Accepted,
+    /// Ручка была вне допуска, ждём отпускания.
+    WaitingRelease,
+}
+
+/// Выход измерения.
+#[derive(Clone, Copy, Debug)]
+pub struct Measured {
+    pub throttle: AxisReading,
+    pub grip: AxisReading,
+    pub grip_zero_status: GripZeroStatus,
+    pub throttle_supply_v: f32,
+    pub grip_supply_1_v: f32,
+    pub grip_supply_2_v: f32,
+    pub supply_v: f32,
+    pub supply_valid: bool,
+    pub bridge_status: BridgeStatus,
+    pub engine_rpm: f32,
+    pub engine_rpm_valid: bool,
+    pub add_request_pct: f32,
+    pub request_valid: bool,
+    pub start_kind: StartKind,
+    pub ignition_on: bool,
+    pub throttle_profile_status: ProfileStatus,
+    pub grip_profile_status: ProfileStatus,
+    pub spring_reference_ms: Option<f32>,
+    pub flow_mark_1: u32,
+}
+
+impl Measured {
+    /// Двигатель точно неподвижен: обороты достоверны и равны нулю (STRT-08, код 44).
+    pub fn engine_stopped(&self) -> bool {
+        self.engine_rpm_valid && self.engine_rpm <= 0.0
+    }
+}
+
+/// Выход формирования задания.
+#[derive(Clone, Copy, Debug)]
+pub struct Setpoint {
+    pub setpoint_pct: f32,
+    pub flow_mark_2: u32,
+}
+
+/// Режим управления. Калибровок здесь ещё нет.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Off,
+    StartCheck,
+    Normal,
+    ForcedClosing,
+    OpenLoopClosing,
+}
+
+/// Один из двух датчиков оси.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sensor {
+    Main,
+    Backup,
+}
+
+/// Что нашла стартовая проверка. Причины, а не уровень реакции (STRT-11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartCheckResult {
+    /// На упоре один датчик не соответствует паспорту, другой соответствует.
+    pub faulty_sensor: Option<Sensor>,
+    /// На упоре паспорту не соответствуют оба датчика.
+    pub stops_shifted: bool,
+    /// Заслонка медленная или движется не на полный ход.
+    pub travel_incomplete: bool,
+    /// Пружина закрывает медленнее образца износа.
+    pub spring_slow: bool,
+    /// Заслонка не движется или движется в обратную сторону.
+    pub motor_failed: bool,
+}
+
+/// Выход управления.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlOutput {
+    pub mode: Mode,
+    /// Куда вести заслонку, % хода. Стоит на месте `motor_voltage_v`, пока регулятора нет.
+    pub target_pct: f32,
+    pub bridge_off_request: bool,
+    pub start_check_result: StartCheckResult,
+    pub flow_mark_3: u32,
+}
+
+/// Что функции узнают из прошлого цикла.
+#[derive(Clone, Copy, Debug)]
+pub struct Previous {
+    pub reaction_level: u8,
+    pub fault_codes: FaultCodes,
+    pub bridge_off_ms: u32,
+    pub start_check_result: StartCheckResult,
+}
+
+impl Previous {
+    /// Прошлого нет: уровень 0, кодов нет, мост был отключён долго (PROT-18, STRT-06).
+    fn unknown() -> Self {
+        Self {
+            reaction_level: 0,
+            fault_codes: FaultCodes::default(),
+            bridge_off_ms: protection::BRIDGE_OFF_LONG_MS,
+            start_check_result: StartCheckResult::default(),
+        }
+    }
+}
+
+/// Метка выполнения: номер цикла × 4 + номер функции (CPU-04).
+pub fn flow_mark(cycle: u32, function: u32) -> u32 {
+    cycle.wrapping_mul(4).wrapping_add(function)
+}
+
+// ---------------------------------------------------------------- главный цикл
+
+/// Всё, что контроллер отдаёт за один цикл.
+#[derive(Debug)]
+pub struct Outputs {
+    pub bridge: BridgeCommand,
+    pub mode: Mode,
+    pub setpoint_pct: f32,
+    pub reaction_level: u8,
+    pub rpm_limit_request: bool,
+    pub fault_codes: FaultCodes,
+    pub bridge_off_ms: u32,
+}
+
+/// Размер сохранённого состояния, байт.
+pub const RETAINED_SIZE: usize = 512;
+
+/// Пять функций архитектуры без индикации и связи. Состояние каждой видит только она сама.
+#[derive(Debug)]
+pub struct Controller {
+    cycle: u32,
+    measurement: Measurement,
+    setpoint: SetpointGenerator,
+    control: Control,
+    protection: Protection,
+    previous: Previous,
+}
+
+impl Controller {
+    /// Новый контроллер. Повреждённое сохранённое состояние не использует (STRT-05, STRT-06).
+    pub fn new(retained: Option<&[u8]>) -> Self {
+        retained.and_then(Self::restore).unwrap_or_else(Self::blank)
+    }
+
+    /// Контроллер без прошлого (STRT-06).
+    fn blank() -> Self {
+        Self {
+            cycle: 0,
+            measurement: Measurement::blank(),
+            setpoint: SetpointGenerator::blank(),
+            control: Control::blank(),
+            protection: Protection::blank(),
+            previous: Previous::unknown(),
+        }
+    }
+
+    /// Один цикл управления: функции по порядку, защита один раз и последней (PROT-01).
+    pub fn step(&mut self, inputs: &Inputs) -> Outputs {
+        self.cycle = self.cycle.wrapping_add(1);
+        if inputs.start_kind == StartKind::Ignition {
+            self.previous = Previous::unknown();
+        }
+        let measured = self.measurement.step(self.cycle, inputs, &self.previous);
+        let setpoint = self.setpoint.step(self.cycle, &measured, &self.previous);
+        let control = self.control.step(self.cycle, &measured, &setpoint, &self.previous);
+        let verdict = self.protection.step(&ProtectionInputs {
+            cycle: self.cycle,
+            measured: &measured,
+            setpoint: &setpoint,
+            control: &control,
+            reset_count: inputs.reset_count,
+        });
+        self.previous = Previous {
+            reaction_level: verdict.reaction_level,
+            fault_codes: verdict.fault_codes,
+            bridge_off_ms: verdict.bridge_off_ms,
+            start_check_result: control.start_check_result,
+        };
+        Outputs {
+            bridge: verdict.bridge,
+            mode: control.mode,
+            setpoint_pct: setpoint.setpoint_pct,
+            reaction_level: verdict.reaction_level,
+            rpm_limit_request: verdict.rpm_limit_request,
+            fault_codes: verdict.fault_codes,
+            bridge_off_ms: verdict.bridge_off_ms,
+        }
+    }
+
+    /// Состояние для памяти, которую сброс не стирает (STRT-05). Последние четыре байта: контрольная сумма.
+    pub fn retained(&self) -> [u8; RETAINED_SIZE] {
+        let mut bytes = [0; RETAINED_SIZE];
+        if let Some((body, sum)) = bytes.split_last_chunk_mut::<4>() {
+            self.save(&mut Writer::new(body));
+            *sum = checksum(body).to_le_bytes();
+        }
+        bytes
+    }
+
+    fn save(&self, to: &mut Writer) {
+        self.measurement.save(to);
+        self.setpoint.save(to);
+        self.control.save(to);
+        self.protection.save(to);
+    }
+
+    /// Восстановить состояние, если контрольная сумма верна (STRT-06).
+    fn restore(bytes: &[u8]) -> Option<Self> {
+        let (body, sum) = bytes.split_last_chunk::<4>()?;
+        if bytes.len() != RETAINED_SIZE || checksum(body) != u32::from_le_bytes(*sum) {
+            return None;
+        }
+        let from = &mut Reader::new(body);
+        let measurement = Measurement::load(from)?;
+        let setpoint = SetpointGenerator::load(from)?;
+        let control = Control::load(from)?;
+        let protection = Protection::load(from)?;
+        let previous = Previous {
+            reaction_level: protection.latched_level(),
+            fault_codes: protection.latched_codes(),
+            bridge_off_ms: protection.bridge_off_ms(),
+            start_check_result: StartCheckResult::default(),
+        };
+        Some(Self { cycle: 0, measurement, setpoint, control, protection, previous })
+    }
+}
