@@ -44,15 +44,16 @@
 <path d="M495 91 H543"/><path d="M735 91 H783"/>
 <path d="M95 236 V91 H283"/><path d="M320 236 V148"/><path d="M400 146 V234"/><path d="M590 146 V234"/><path d="M665 236 V148"/><path d="M700 236 V148"/><path d="M915 146 V234"/>
 </g>
-<path d="M812 146 V460 H930 V476" fill="none" stroke="#b3541a" stroke-width="3.5" marker-end="url(#z)"/>
+<path d="M812 146 V598" fill="none" stroke="#b3541a" stroke-width="1.8" marker-end="url(#z)"/>
+<path d="M824 146 V460 H930 V476" fill="none" stroke="#b3541a" stroke-width="3.5" marker-end="url(#z)"/>
 <g font-size="13" fill="#33475b" text-anchor="middle">
 <text x="229" y="247">положение</text><text x="229" y="263">ручки, %</text><text x="499" y="263">задание r, %</text>
-<text x="808" y="505">напряжение, В</text><text x="606" y="505">момент</text><text x="376" y="505">угол</text><text x="600" y="672">состояние моста</text>
+<text x="782" y="505">U, В</text><text x="606" y="505">момент</text><text x="376" y="505">угол</text><text x="600" y="672">состояние моста</text>
 </g>
 <text x="112" y="400" font-size="13" fill="#33475b">показания, 0…65 520</text><text x="560" y="430" font-size="14" fill="#33475b" text-anchor="middle"><tspan font-weight="700">СЛОЙ ПЛАТЫ:</tspan> усредняет показания за цикл, превращает команду в ШИМ</text>
 <text x="385" y="377" font-size="16" font-weight="700" fill="#1c5f9e" text-anchor="middle">ОБРАТНАЯ СВЯЗЬ: положение заслонки x, %</text>
 <g font-size="13" fill="#8a3f12">
-<text x="103" y="40">положения, %;</text><text x="103" y="56">признаки достоверности;</text><text x="103" y="72">состояние моста</text>
+<text x="103" y="40">положения и признаки</text><text x="103" y="56">каждого датчика;</text><text x="103" y="72">состояние моста</text>
 <text x="314" y="208" text-anchor="end">задание r, %</text><text x="406" y="208">уровень</text><text x="584" y="208" text-anchor="end">уровень</text>
 <text x="707" y="190">напряжение</text><text x="707" y="206">U, В; запрос</text><text x="707" y="222">отключить</text><text x="921" y="208">код, уровень</text>
 <text x="804" y="330" text-anchor="end" font-weight="700">команда мосту:</text><text x="804" y="346" text-anchor="end">напряжение, В,</text><text x="804" y="362" text-anchor="end">или отключить</text>
@@ -63,4 +64,6 @@
 <g stroke="#b07a10"><rect x="207" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="269" y="520" width="54" height="24" rx="4" fill="#fff"/><rect x="194" y="604" width="142" height="34" rx="6" fill="#fdf6e3"/><path d="M265 604 V574 M234 546 V574 H296 V546"/></g>
 </g>
 <g font-size="13" fill="#1d2b3a" text-anchor="middle"><text x="49" y="537">датч. 1</text><text x="111" y="537">датч. 2</text><text x="234" y="537">датч. 1</text><text x="296" y="537">датч. 2</text><text x="47" y="626" font-weight="700">Питание 1</text><text x="137" y="626" font-weight="700">Питание 2</text><text x="265" y="619" font-weight="700">Одно питание</text><text x="265" y="633" font-size="12">на два датчика</text></g>
+<rect x="742" y="600" width="140" height="34" rx="6" fill="#fff" stroke="#777" stroke-width="1.5"/><text x="812" y="622" font-size="15" font-weight="700" fill="#1d2b3a" text-anchor="middle">ЭБУ двигателя</text>
+<text x="804" y="585" font-size="13" fill="#8a3f12" text-anchor="end">уровни 3 и 4: ограничить обороты</text>
 </svg>
