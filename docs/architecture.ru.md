@@ -262,6 +262,14 @@
 
 Кратковременное пропадание сигнала зажигания, короче `ignition_confirm_ms`, контроллер не считает выключением.
 
+### Ожидание датчиков
+
+Когда водитель включает зажигание, питание датчиков растёт несколько миллисекунд. Показаниям в это время верить нельзя. Поэтому действует режим «отключено», пока каждый датчик не будет исправен `sensor_ready_time_ms` подряд вместе со своим питанием. Затем измерение принимает ноль ручки, и начинается стартовая проверка.
+
+Датчик, который не стал исправен за `sensor_ready_max_ms`, недостоверен до выключения зажигания. Так же поступают с датчиком, который мигает.
+
+После сброса в пути датчики не ждут: питание у них не пропадало.
+
 ### Этапы стартовой проверки
 
 | этап | что делает | что проверяет |
@@ -274,6 +282,8 @@
 
 Если двигатель не неподвижен или обороты недостоверны, выполняют только этапы 1 и 5. Этап 4 проверяет пружину: она закроет заслонку, если откажет всё остальное.
 
+**Водитель нажал стартер во время проверки.** Напряжение сети падает, и о моторе судить нельзя. Если оно меньше `start_supply_min_v` или мост сообщил о низком напряжении, проверку заканчивают так же, как при появлении оборотов. Сразу начинается штатный режим: двигателю для пуска нужен воздух, а без мотора пружина закрывает заслонку полностью.
+
 ### Результат стартовой проверки
 
 Проверка длится не больше `start_check_time_ms` без времени ожидания. Причина неудачи определяет, можно ли подавать ток в мотор.
@@ -285,7 +295,7 @@
 | заслонка движется в обратную сторону | нельзя | уровень 4: контроллер не может управлять заслонкой |
 | заслонка не движется, замыкания нет | можно кратковременно | до `start_retry_max` попыток, затем уровень 4 |
 | мост перегрет | временно нельзя | ждать охлаждения |
-| напряжение сети меньше `supply_min_v` | временно нельзя | ждать напряжения |
+| напряжение сети меньше `start_supply_min_v` | можно | закончить проверку, неисправностью не считать |
 | заслонка движется медленнее или не на полный ход | можно | уровень 1, закреплён |
 | оба датчика на упоре не соответствуют паспорту | можно | уровень 1, закреплён. Нужна калибровка |
 | пружина закрывает заслонку медленнее образца износа | можно | уровень 1, закреплён. Нужно проверить пружину |
@@ -474,7 +484,7 @@
 
 | условие | действие |
 |---|---|
-| обороты равны 0, напряжение меньше `supply_min_v` | мост запрещён, пока напряжение не восстановится |
+| обороты равны 0, напряжение меньше `supply_min_v` дольше `supply_low_time_ms` | мост запрещён, пока напряжение не восстановится |
 | регулятор требует напряжение больше напряжения сети дольше `supply_short_time_ms` | уровень 1 |
 
 Для второго правила защита получает `motor_voltage_request_v`, напряжение до ограничения. Если само измерение сети недостоверно, оба правила не действуют.
@@ -648,9 +658,9 @@
 
 | функция | вход | выход |
 |---|---|---|
-| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `ecu_age_ms`, `spring_reference_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile`, `start_check_result`, `stop_probe_result` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `throttle_profile_status`, `grip_profile_status` |
+| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `ecu_age_ms`, `spring_reference_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile`, `start_check_result`, `stop_probe_result` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `sensors_ready`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `throttle_profile_status`, `grip_profile_status` |
 | формирование задания | `grip_pct`, `grip_valid`, `position_pct`, `engine_rpm`, `engine_rpm_valid`, `bridge_off_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level`, `fault_codes` | `setpoint_pct`, `flow_mark_2` |
-| управление | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
+| управление | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `supply_v`, `sensors_ready`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
 | защита | `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `setpoint_pct`, `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `human_command`, `mode`, `start_check_result`, `gain_at_limit`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `throttle_profile_status`, `grip_profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `reset_count`, `cycle_late_count`, `monitor_question`, `comm_status` | `bridge_command`, `reaction_level`, `fault_codes`, `bridge_off_ms`, `rpm_limit_request`, `stop_probe_result`, `monitor_answer` |
 | индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | `comm_status`, лампа, светодиод, сообщения, запись прогона |
 
