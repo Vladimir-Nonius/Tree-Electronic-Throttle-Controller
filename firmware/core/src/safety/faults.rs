@@ -1,6 +1,6 @@
 //! Таблица неисправностей (`docs/faults.ru.md`), счётчик строки и набор кодов.
 //!
-//! Здесь только данные и счёт. Условия строк проверяет защита.
+//! Здесь только данные и счёт. Условия проверяет защита: на каждую группу неисправностей одна функция.
 use super::Mode;
 use super::limits::*;
 use super::retained::{Reader, Writer};
@@ -17,10 +17,114 @@ pub enum Decay {
 }
 use Decay::{AtOnce, Gradual, Never};
 
+/// Неисправность: группа и что именно случилось. Имена и номера кодов: `docs/faults.ru.md`, «Имена в программе».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// Ручка газа.
+    Grip(GripFault),
+    /// Датчики заслонки.
+    Throttle(ThrottleFault),
+    /// Движение заслонки.
+    Motion(MotionFault),
+    /// Мост и сеть.
+    Bridge(BridgeFault),
+    /// Паспорт и стартовая проверка.
+    Start(StartFault),
+    /// Процессор и программа.
+    Program(ProgramFault),
+    /// Связь.
+    Link(LinkFault),
+    /// Калибровка.
+    Calibration(CalibrationFault),
+}
+
+/// Ручка газа.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GripFault {
+    OneSensorLost,
+    SensorsDisagree,
+    BothSensorsLost,
+    SupplyOutOfRange,
+    OpenAtStart,
+}
+
+/// Датчики заслонки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThrottleFault {
+    OneSensorLost,
+    SensorsDisagree,
+    BothSensorsLost,
+    SupplyOutOfRange,
+    WrongAtStop,
+}
+
+/// Движение заслонки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionFault {
+    OpenTooFar,
+    OpenTooFarTooLong,
+    SetpointAboveGrip,
+    BelowSetpoint,
+    SmallOscillation,
+    GainAtLimit,
+    LargeOscillation,
+}
+
+/// Мост и сеть.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeFault {
+    Overheat,
+    Short,
+    TooManyShorts,
+    SupplyTooLow,
+    SupplyBelowRequest,
+    Undervoltage,
+    MotorOpen,
+}
+
+/// Паспорт и стартовая проверка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartFault {
+    ProfileMissing,
+    ProfileCopyDamaged,
+    ThrottleProfileLost,
+    GripProfileLost,
+    TravelOrStops,
+    MotorFailed,
+    SpringSlow,
+}
+
+/// Процессор и программа.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramFault {
+    Reset,
+    TooManyResets,
+    VoltageNotNumber,
+    FlowMarkMissing,
+    CycleLate,
+    ProgramDamaged,
+}
+
+/// Связь.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkFault {
+    EcuDataOld,
+    UsbDataLost,
+}
+
+/// Калибровка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalibrationFault {
+    EngineRunning,
+    ResultRejected,
+}
+
 /// Одна строка таблицы неисправностей.
 #[derive(Clone, Copy, Debug)]
 pub struct FaultRow {
+    /// Номер для человека. Программа пользуется именем.
     pub code: u8,
+    pub fault: Fault,
     /// Допустимое время, мс. Ноль означает «сразу».
     pub allowed_ms: u32,
     /// Уровень реакции 0…4.
@@ -64,69 +168,76 @@ const fn mode_bit(mode: Mode) -> u8 {
     }
 }
 
-const fn row(code: u8, allowed_ms: u32, level: u8, latched: bool, inhibits_bridge: bool, modes: u8, decay: Decay) -> FaultRow {
-    FaultRow { code, allowed_ms, level, latched, inhibits_bridge, modes, decay }
+#[expect(clippy::too_many_arguments, reason = "строка таблицы: графы как в документе")]
+const fn row(
+    code: u8,
+    fault: Fault,
+    allowed_ms: u32,
+    level: u8,
+    latched: bool,
+    inhibits_bridge: bool,
+    modes: u8,
+    decay: Decay,
+) -> FaultRow {
+    FaultRow { code, fault, allowed_ms, level, latched, inhibits_bridge, modes, decay }
 }
 
 /// Число строк таблицы.
 pub const FAULT_COUNT: usize = 41;
 
-/// Код включает принудительное закрытие (CTRL-09).
-pub const CODE_OVERSHOOT: u8 = 31;
-
 /// Все проверки защиты. Порядок строк и граф как в документе.
 #[rustfmt::skip]
 pub const FAULT_TABLE: [FaultRow; FAULT_COUNT] = [
-    // код, допустимое время, уровень, закреплён, запрет моста, режимы, счётчик
+    // код, имя, допустимое время, уровень, закреплён, запрет моста, режимы, счётчик
     // 1. Ручка газа
-    row(11, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
-    row(12, MISMATCH_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
-    row(13, SENSOR_FAULT_TIME_MS, 2, YES, NO, START | NORMAL | FORCED, Gradual),
-    row(14, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
-    row(15, 0, 1, YES, NO, START, AtOnce),
+    row(11, Fault::Grip(GripFault::OneSensorLost), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(12, Fault::Grip(GripFault::SensorsDisagree), MISMATCH_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(13, Fault::Grip(GripFault::BothSensorsLost), SENSOR_FAULT_TIME_MS, 2, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(14, Fault::Grip(GripFault::SupplyOutOfRange), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(15, Fault::Grip(GripFault::OpenAtStart), 0, 1, YES, NO, START, AtOnce),
     // 2. Датчики заслонки
-    row(21, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
-    row(22, MISMATCH_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
-    row(23, SENSOR_FAULT_TIME_MS, 3, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
-    row(24, SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
-    row(25, 0, 1, YES, NO, START, AtOnce),
+    row(21, Fault::Throttle(ThrottleFault::OneSensorLost), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
+    row(22, Fault::Throttle(ThrottleFault::SensorsDisagree), MISMATCH_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(23, Fault::Throttle(ThrottleFault::BothSensorsLost), SENSOR_FAULT_TIME_MS, 3, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
+    row(24, Fault::Throttle(ThrottleFault::SupplyOutOfRange), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
+    row(25, Fault::Throttle(ThrottleFault::WrongAtStop), 0, 1, YES, NO, START, AtOnce),
     // 3. Движение заслонки
-    row(31, OVERSHOOT_TIME_MS, 1, YES, NO, NORMAL | FORCED, AtOnce),
-    row(32, OVERSHOOT_OFF_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
-    row(33, OVERSHOOT_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
-    row(34, STUCK_TIME_MS, 0, NO, NO, NORMAL, AtOnce),
-    row(35, 0, 0, NO, NO, NORMAL, AtOnce),
-    row(37, 0, 3, YES, NO, NORMAL, AtOnce),
-    row(36, GAIN_LIMIT_TIME_MS, 0, NO, NO, NORMAL, AtOnce),
+    row(31, Fault::Motion(MotionFault::OpenTooFar), OVERSHOOT_TIME_MS, 1, YES, NO, NORMAL | FORCED, AtOnce),
+    row(32, Fault::Motion(MotionFault::OpenTooFarTooLong), OVERSHOOT_OFF_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
+    row(33, Fault::Motion(MotionFault::SetpointAboveGrip), OVERSHOOT_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
+    row(34, Fault::Motion(MotionFault::BelowSetpoint), STUCK_TIME_MS, 0, NO, NO, NORMAL, AtOnce),
+    row(35, Fault::Motion(MotionFault::SmallOscillation), 0, 0, NO, NO, NORMAL, AtOnce),
+    row(37, Fault::Motion(MotionFault::LargeOscillation), 0, 3, YES, NO, NORMAL, AtOnce),
+    row(36, Fault::Motion(MotionFault::GainAtLimit), GAIN_LIMIT_TIME_MS, 0, NO, NO, NORMAL, AtOnce),
     // 4. Мост и сеть. Запрет строк 41 и 42 длится bridge_retry_pause_ms
-    row(41, 0, 1, YES, YES, ALL, AtOnce),
-    row(42, 0, 0, NO, YES, NORMAL | FORCED | OPEN_LOOP | CAL_THROTTLE, AtOnce),
-    row(43, 0, 4, YES, NO, ALL, Never),
-    row(44, SENSOR_FAULT_TIME_MS, 0, NO, YES, START | NORMAL | FORCED | CAL_THROTTLE, AtOnce),
-    row(45, SUPPLY_SHORT_TIME_MS, 1, NO, NO, NORMAL, AtOnce),
-    row(46, 0, 0, NO, NO, ALL, AtOnce),
-    row(47, SENSOR_FAULT_TIME_MS, 0, NO, NO, NORMAL | FORCED, AtOnce),
+    row(41, Fault::Bridge(BridgeFault::Overheat), 0, 1, YES, YES, ALL, AtOnce),
+    row(42, Fault::Bridge(BridgeFault::Short), 0, 0, NO, YES, NORMAL | FORCED | OPEN_LOOP | CAL_THROTTLE, AtOnce),
+    row(43, Fault::Bridge(BridgeFault::TooManyShorts), 0, 4, YES, NO, ALL, Never),
+    row(44, Fault::Bridge(BridgeFault::SupplyTooLow), SENSOR_FAULT_TIME_MS, 0, NO, YES, START | NORMAL | FORCED | CAL_THROTTLE, AtOnce),
+    row(45, Fault::Bridge(BridgeFault::SupplyBelowRequest), SUPPLY_SHORT_TIME_MS, 1, NO, NO, NORMAL, AtOnce),
+    row(46, Fault::Bridge(BridgeFault::Undervoltage), 0, 0, NO, NO, ALL, AtOnce),
+    row(47, Fault::Bridge(BridgeFault::MotorOpen), SENSOR_FAULT_TIME_MS, 0, NO, NO, NORMAL | FORCED, AtOnce),
     // 5. Паспорт и стартовая проверка
-    row(51, 0, 0, NO, NO, ALL, AtOnce),
-    row(52, 0, 0, NO, NO, ALL, AtOnce),
-    row(53, 0, 1, YES, NO, ALL, AtOnce),
-    row(54, 0, 2, YES, NO, ALL, AtOnce),
-    row(55, 0, 1, YES, NO, START, AtOnce),
-    row(57, 0, 1, YES, NO, START, AtOnce),
-    row(56, 0, 4, YES, NO, START, AtOnce),
+    row(51, Fault::Start(StartFault::ProfileMissing), 0, 0, NO, NO, ALL, AtOnce),
+    row(52, Fault::Start(StartFault::ProfileCopyDamaged), 0, 0, NO, NO, ALL, AtOnce),
+    row(53, Fault::Start(StartFault::ThrottleProfileLost), 0, 1, YES, NO, ALL, AtOnce),
+    row(54, Fault::Start(StartFault::GripProfileLost), 0, 2, YES, NO, ALL, AtOnce),
+    row(55, Fault::Start(StartFault::TravelOrStops), 0, 1, YES, NO, START, AtOnce),
+    row(57, Fault::Start(StartFault::SpringSlow), 0, 1, YES, NO, START, AtOnce),
+    row(56, Fault::Start(StartFault::MotorFailed), 0, 4, YES, NO, START, AtOnce),
     // 6. Процессор и программа
-    row(61, 0, 0, NO, NO, ALL, AtOnce),
-    row(62, 0, 1, NO, NO, ALL, AtOnce),
-    row(63, 0, 4, YES, NO, ALL, AtOnce),
-    row(64, 0, 0, NO, NO, ALL, AtOnce),
-    row(65, 0, 0, NO, NO, ALL, AtOnce),
-    row(66, 0, 4, YES, NO, ALL, AtOnce),
+    row(61, Fault::Program(ProgramFault::Reset), 0, 0, NO, NO, ALL, AtOnce),
+    row(62, Fault::Program(ProgramFault::TooManyResets), 0, 1, NO, NO, ALL, AtOnce),
+    row(63, Fault::Program(ProgramFault::VoltageNotNumber), 0, 4, YES, NO, ALL, AtOnce),
+    row(64, Fault::Program(ProgramFault::FlowMarkMissing), 0, 0, NO, NO, ALL, AtOnce),
+    row(65, Fault::Program(ProgramFault::CycleLate), 0, 0, NO, NO, ALL, AtOnce),
+    row(66, Fault::Program(ProgramFault::ProgramDamaged), 0, 4, YES, NO, ALL, AtOnce),
     // 7. Связь
-    row(71, 0, 0, NO, NO, NORMAL, AtOnce),
-    row(72, USB_TIMEOUT_MS, 0, NO, NO, ALL, AtOnce),
+    row(71, Fault::Link(LinkFault::EcuDataOld), 0, 0, NO, NO, NORMAL, AtOnce),
+    row(72, Fault::Link(LinkFault::UsbDataLost), USB_TIMEOUT_MS, 0, NO, NO, ALL, AtOnce),
     // 8. Калибровка
-    row(81, 0, 0, NO, YES, CAL_THROTTLE | CAL_GRIP, AtOnce),
-    row(82, 0, 0, NO, NO, CAL_THROTTLE, AtOnce),
+    row(81, Fault::Calibration(CalibrationFault::EngineRunning), 0, 0, NO, YES, CAL_THROTTLE | CAL_GRIP, AtOnce),
+    row(82, Fault::Calibration(CalibrationFault::ResultRejected), 0, 0, NO, NO, CAL_THROTTLE, AtOnce),
 ];
 
 /// Счётчик одной неисправности. Измерение и защита считают время одинаково, поэтому счётчик общий (MEAS-06, PROT-03).
@@ -187,6 +298,11 @@ impl FaultCodes {
     /// Добавить код в набор (PROT-15).
     pub fn add(&mut self, code: u8) {
         self.0 |= bit(code);
+    }
+
+    /// Есть ли в наборе эта неисправность.
+    pub fn has(self, fault: Fault) -> bool {
+        FAULT_TABLE.iter().any(|row| row.fault == fault && self.contains(row.code))
     }
 
     /// Есть ли код в наборе.

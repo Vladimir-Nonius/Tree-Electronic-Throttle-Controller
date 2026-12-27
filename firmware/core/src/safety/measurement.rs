@@ -46,11 +46,11 @@ impl Measurement {
             self.throttle.exclude(sensor); // MEAS-18
         }
         self.supplies.update(inputs);
-        let throttle = self.measure_throttle(inputs);
+        let position = self.measure_throttle(inputs);
         let grip = self.measure_grip(inputs);
         let ecu_fresh = inputs.ecu_age_ms <= CAN_TIMEOUT_MS; // MEAS-16
         Measured {
-            throttle,
+            position,
             grip,
             grip_zero_status: self.grip_zero.status(),
             throttle_supply_v: inputs.throttle_supply_v,

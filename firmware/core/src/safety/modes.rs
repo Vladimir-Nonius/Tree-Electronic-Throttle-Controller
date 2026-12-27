@@ -1,7 +1,7 @@
 //! Управление без регулятора: выбор режима и стартовая проверка.
 //!
 //! Мостом управление не распоряжается. Оно говорит, куда вести заслонку, или просит отключить мост.
-use super::faults::CODE_OVERSHOOT;
+use super::faults::{Fault, MotionFault};
 use super::limits::*;
 use super::retained::{Reader, Writer};
 use super::{
@@ -66,7 +66,7 @@ impl Control {
         if self.mode == Mode::StartCheck && !self.start_check.finished() {
             return Mode::StartCheck;
         }
-        if self.must_force_closing(&measured.throttle, setpoint_pct, previous) { Mode::ForcedClosing } else { Mode::Normal }
+        if self.must_force_closing(&measured.position, setpoint_pct, previous) { Mode::ForcedClosing } else { Mode::Normal }
     }
 
     /// Действует код 31, и заслонка открыта больше задания (CTRL-09).
@@ -74,7 +74,7 @@ impl Control {
     fn must_force_closing(&self, throttle: &AxisReading, setpoint_pct: f32, previous: &Previous) -> bool {
         let tolerance = if self.mode == Mode::ForcedClosing { STOP_TOLERANCE_PCT } else { OVERSHOOT_PCT };
         let open_too_far = throttle.every_valid_sensor(|position| position > setpoint_pct + tolerance);
-        previous.fault_codes.contains(CODE_OVERSHOOT) && open_too_far
+        previous.fault_codes.has(Fault::Motion(MotionFault::OpenTooFar)) && open_too_far
     }
 
     /// Что делать в этом режиме (CTRL-09, CTRL-10, CTRL-12).
@@ -174,7 +174,7 @@ impl StartCheck {
             return Action::lead_to(0.0);
         }
         if self.stage_ms == 0 {
-            self.stage_start = measured.throttle;
+            self.stage_start = measured.position;
         }
         self.stage_ms = self.stage_ms.saturating_add(1);
         self.total_ms = self.total_ms.saturating_add(1);
@@ -216,17 +216,17 @@ impl StartCheck {
         match self.stage {
             Stage::Press => self.press(measured),
             Stage::Try | Stage::Open | Stage::SpringClose if !engine_stopped => self.go_to(Stage::Ready), // STRT-08, STRT-09
-            Stage::Try => self.try_to_move(&measured.throttle),
-            Stage::Open => self.open(&measured.throttle),
+            Stage::Try => self.try_to_move(&measured.position),
+            Stage::Open => self.open(&measured.position),
             Stage::SpringClose => self.spring_close(measured),
-            Stage::Ready => self.get_ready(&measured.throttle),
+            Stage::Ready => self.get_ready(&measured.position),
             Stage::Finished => {}
         }
     }
 
     /// Этап 1: 100 мс прижимаем, затем сравниваем датчики с паспортом (STRT-10, STRT-17).
     fn press(&mut self, measured: &Measured) {
-        let throttle = &measured.throttle;
+        let throttle = &measured.position;
         if moved_every_sensor(throttle, &self.stage_start, |change| change > STOP_TOLERANCE_PCT) {
             self.fail_motor(); // просили закрыть, а заслонка открывается
         } else if self.stage_ms >= START_PRESS_MS {
@@ -284,7 +284,7 @@ impl StartCheck {
         let too_long = allowed_ms.is_some_and(|allowed| self.stage_ms as f32 > allowed);
         let no_reference = allowed_ms.is_none() && self.stage_ms >= START_OPEN_TIME_MS;
         self.result.spring_slow |= too_long;
-        if too_long || no_reference || self.is_closed(&measured.throttle) {
+        if too_long || no_reference || self.is_closed(&measured.position) {
             self.go_to(Stage::Ready);
         }
     }

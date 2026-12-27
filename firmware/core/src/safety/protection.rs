@@ -5,7 +5,10 @@
 //! 1. обнаружить: [`Observer`] помнит недавнее и отвечает на вопрос каждой строки таблицы;
 //! 2. решить: наибольший уровень из действующих и закреплённых кодов;
 //! 3. исполнить: включить или отключить мост.
-use super::faults::{FAULT_COUNT, FAULT_TABLE, FaultCodes, FaultCounter};
+use super::faults::{
+    BridgeFault, CalibrationFault, FAULT_COUNT, FAULT_TABLE, Fault, FaultCodes, FaultCounter, GripFault, LinkFault, MotionFault,
+    ProgramFault, StartFault, ThrottleFault,
+};
 use super::limits::*;
 use super::measurement::differ;
 use super::retained::{Reader, Writer};
@@ -55,7 +58,7 @@ pub struct ProtectionInputs<'a> {
 /// Решение защиты.
 #[derive(Debug)]
 pub struct Verdict {
-    pub bridge: BridgeCommand,
+    pub bridge_command: BridgeCommand,
     pub reaction_level: u8,
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
@@ -95,10 +98,10 @@ impl Protection {
         let found = self.check_table(inputs);
         let fault_codes = found.codes;
         let reaction_level = fault_codes.highest_level(); // PROT-05
-        let bridge = command_bridge(inputs, reaction_level, found.bridge_inhibited);
-        self.count_bridge_off(&bridge, bridge_status(inputs.measured));
+        let bridge_command = command_bridge(inputs, reaction_level, found.bridge_inhibited);
+        self.count_bridge_off(&bridge_command, bridge_status(inputs.measured));
         Verdict {
-            bridge,
+            bridge_command,
             reaction_level,
             fault_codes,
             bridge_off_ms: self.bridge_off_ms,
@@ -113,7 +116,7 @@ impl Protection {
             if !row.acts_in(inputs.control.mode) {
                 continue;
             }
-            let bad = self.observer.condition(row.code, inputs);
+            let bad = self.observer.condition(row.fault, inputs);
             if !counter.update(bad, row.allowed_ms, row.decay) {
                 continue;
             }
@@ -225,60 +228,56 @@ impl Observer {
         let measured = inputs.measured;
         self.setpoints.push(inputs.setpoint.setpoint_pct);
         self.grips.push(measured.grip.pct.unwrap_or(0.0).max(0.0));
-        self.small_swings.update(&measured.throttle, inputs.setpoint.setpoint_pct, inputs.cycle);
-        self.large_swings.update(&measured.throttle, inputs.setpoint.setpoint_pct, inputs.cycle);
+        self.small_swings.update(&measured.position, inputs.setpoint.setpoint_pct, inputs.cycle);
+        self.large_swings.update(&measured.position, inputs.setpoint.setpoint_pct, inputs.cycle);
         self.retry.update(bridge_status(measured), bridge_was_on);
     }
 
-    /// Выполнено ли условие строки в этом цикле. Порядок как в `docs/faults.ru.md`.
-    fn condition(&self, code: u8, inputs: &ProtectionInputs) -> bool {
-        let measured = inputs.measured;
-        let (grip, throttle) = (&measured.grip, &measured.throttle);
-        let start_check = &inputs.control.start_check_result;
-        let status = bridge_status(measured);
-        match code {
-            11 => one_sensor_lost(grip),
-            12 => differ(grip.main_pct, grip.backup_pct, GRIP_MISMATCH_PCT),
-            13 => both_sensors_lost(grip) && measured.grip_profile_status != ProfileStatus::BothCopiesDamaged,
-            14 => sensor_supply_bad(measured.grip_supply_1_v) || sensor_supply_bad(measured.grip_supply_2_v),
-            15 => measured.grip_zero_status == GripZeroStatus::WaitingRelease,
+    /// Выполнено ли условие неисправности в этом цикле. Каждую группу проверяет своя функция.
+    ///
+    /// Общей ветки `_` ни здесь, ни в группах нет намеренно: неисправность без условия программа не соберёт.
+    fn condition(&self, fault: Fault, inputs: &ProtectionInputs) -> bool {
+        match fault {
+            Fault::Grip(fault) => grip_condition(fault, inputs.measured),
+            Fault::Throttle(fault) => throttle_condition(fault, inputs),
+            Fault::Motion(fault) => self.motion_condition(fault, inputs),
+            Fault::Bridge(fault) => self.bridge_condition(fault, inputs.measured),
+            Fault::Start(fault) => start_condition(fault, inputs),
+            Fault::Program(fault) => program_condition(fault, inputs),
+            Fault::Link(fault) => link_condition(fault, inputs.measured),
+            Fault::Calibration(fault) => calibration_condition(fault),
+        }
+    }
 
-            21 => one_sensor_lost(throttle),
-            22 => differ(throttle.main_pct, throttle.backup_pct, MISMATCH_SLOW_PCT),
-            23 => both_sensors_lost(throttle),
-            24 => sensor_supply_bad(measured.throttle_supply_v),
-            25 => start_check.faulty_sensor.is_some(),
+    /// Движение заслонки: слушается ли она задания и само ли задание разумно.
+    fn motion_condition(&self, fault: MotionFault, inputs: &ProtectionInputs) -> bool {
+        let (grip, position) = (&inputs.measured.grip, &inputs.measured.position);
+        match fault {
+            MotionFault::OpenTooFar | MotionFault::OpenTooFarTooLong => {
+                position.every_valid_sensor(|pct| pct > self.setpoints.highest() + OVERSHOOT_PCT)
+            }
+            MotionFault::SetpointAboveGrip => {
+                grip.valid && inputs.setpoint.setpoint_pct > self.grips.highest() + OPEN_OVER_GRIP_FAULT_PCT
+            }
+            MotionFault::BelowSetpoint => {
+                position.valid && position.pct.is_some_and(|pct| pct < self.setpoints.lowest() - STUCK_PCT)
+            }
+            MotionFault::SmallOscillation => self.small_swings.too_many(position, inputs.cycle),
+            MotionFault::LargeOscillation => self.large_swings.too_many(position, inputs.cycle),
+            MotionFault::GainAtLimit => false, // регулятора ещё нет
+        }
+    }
 
-            31 | 32 => throttle.every_valid_sensor(|position| position > self.setpoints.highest() + OVERSHOOT_PCT),
-            33 => grip.valid && inputs.setpoint.setpoint_pct > self.grips.highest() + OPEN_OVER_GRIP_FAULT_PCT,
-            34 => throttle.valid && throttle.pct.is_some_and(|position| position < self.setpoints.lowest() - STUCK_PCT),
-            35 => self.small_swings.too_many(throttle, inputs.cycle),
-            37 => self.large_swings.too_many(throttle, inputs.cycle),
-
-            41 => self.retry.paused_after(BridgeStatus::Overheat),
-            42 => self.retry.paused_after(BridgeStatus::Short),
-            43 => self.retry.shorts > BRIDGE_RETRY_MAX,
-            44 => measured.engine_stopped() && measured.supply_valid && measured.supply_v < SUPPLY_MIN_V,
-            46 => status == BridgeStatus::Undervoltage,
-            47 => status == BridgeStatus::Open,
-
-            51 => any_profile(measured, ProfileStatus::Missing),
-            52 => any_profile(measured, ProfileStatus::OneCopyDamaged),
-            53 => measured.throttle_profile_status == ProfileStatus::BothCopiesDamaged,
-            54 => measured.grip_profile_status == ProfileStatus::BothCopiesDamaged,
-            55 => start_check.travel_incomplete || start_check.stops_shifted,
-            57 => start_check.spring_slow,
-            56 => start_check.motor_failed || matches!(status, BridgeStatus::Short | BridgeStatus::Open),
-
-            61 => measured.start_kind == StartKind::Reset,
-            62 => inputs.reset_count > RESET_COUNT_LIMIT,
-            63 => !inputs.control.target_pct.is_finite(),
-            64 => !all_marks_present(inputs),
-
-            71 => !measured.request_valid,
-
-            // 36, 45, 65, 66, 72, 81, 82: данных для них ещё нет.
-            _ => false,
+    /// Мост и напряжение сети.
+    fn bridge_condition(&self, fault: BridgeFault, measured: &Measured) -> bool {
+        match fault {
+            BridgeFault::Overheat => self.retry.paused_after(BridgeStatus::Overheat),
+            BridgeFault::Short => self.retry.paused_after(BridgeStatus::Short),
+            BridgeFault::TooManyShorts => self.retry.shorts > BRIDGE_RETRY_MAX,
+            BridgeFault::SupplyTooLow => measured.engine_stopped() && measured.supply_valid && measured.supply_v < SUPPLY_MIN_V,
+            BridgeFault::SupplyBelowRequest => false, // регулятора ещё нет
+            BridgeFault::Undervoltage => bridge_status(measured) == BridgeStatus::Undervoltage,
+            BridgeFault::MotorOpen => bridge_status(measured) == BridgeStatus::Open,
         }
     }
 
@@ -294,6 +293,72 @@ impl Observer {
         observer.setpoints.push(from.f32()?);
         observer.retry = BridgeRetry::load(from)?;
         Some(observer)
+    }
+}
+
+/// Ручка газа.
+fn grip_condition(fault: GripFault, measured: &Measured) -> bool {
+    let grip = &measured.grip;
+    match fault {
+        GripFault::OneSensorLost => one_sensor_lost(grip),
+        GripFault::SensorsDisagree => differ(grip.main_pct, grip.backup_pct, GRIP_MISMATCH_PCT),
+        GripFault::BothSensorsLost => both_sensors_lost(grip) && measured.grip_profile_status != ProfileStatus::BothCopiesDamaged,
+        GripFault::SupplyOutOfRange => sensor_supply_bad(measured.grip_supply_1_v) || sensor_supply_bad(measured.grip_supply_2_v),
+        GripFault::OpenAtStart => measured.grip_zero_status == GripZeroStatus::WaitingRelease,
+    }
+}
+
+/// Датчики заслонки.
+fn throttle_condition(fault: ThrottleFault, inputs: &ProtectionInputs) -> bool {
+    let position = &inputs.measured.position;
+    match fault {
+        ThrottleFault::OneSensorLost => one_sensor_lost(position),
+        ThrottleFault::SensorsDisagree => differ(position.main_pct, position.backup_pct, MISMATCH_SLOW_PCT),
+        ThrottleFault::BothSensorsLost => both_sensors_lost(position),
+        ThrottleFault::SupplyOutOfRange => sensor_supply_bad(inputs.measured.throttle_supply_v),
+        ThrottleFault::WrongAtStop => inputs.control.start_check_result.faulty_sensor.is_some(),
+    }
+}
+
+/// Паспорт и стартовая проверка.
+fn start_condition(fault: StartFault, inputs: &ProtectionInputs) -> bool {
+    let (measured, check) = (inputs.measured, &inputs.control.start_check_result);
+    match fault {
+        StartFault::ProfileMissing => any_profile(measured, ProfileStatus::Missing),
+        StartFault::ProfileCopyDamaged => any_profile(measured, ProfileStatus::OneCopyDamaged),
+        StartFault::ThrottleProfileLost => measured.throttle_profile_status == ProfileStatus::BothCopiesDamaged,
+        StartFault::GripProfileLost => measured.grip_profile_status == ProfileStatus::BothCopiesDamaged,
+        StartFault::TravelOrStops => check.travel_incomplete || check.stops_shifted,
+        StartFault::MotorFailed => {
+            check.motor_failed || matches!(bridge_status(measured), BridgeStatus::Short | BridgeStatus::Open)
+        }
+        StartFault::SpringSlow => check.spring_slow,
+    }
+}
+
+/// Процессор и программа.
+fn program_condition(fault: ProgramFault, inputs: &ProtectionInputs) -> bool {
+    match fault {
+        ProgramFault::Reset => inputs.measured.start_kind == StartKind::Reset,
+        ProgramFault::TooManyResets => inputs.reset_count > RESET_COUNT_LIMIT,
+        ProgramFault::VoltageNotNumber => !inputs.control.target_pct.is_finite(),
+        ProgramFault::FlowMarkMissing => !all_marks_present(inputs),
+        ProgramFault::CycleLate | ProgramFault::ProgramDamaged => false, // слой платы этого ещё не передаёт
+    }
+}
+
+/// Связь.
+fn link_condition(fault: LinkFault, measured: &Measured) -> bool {
+    match fault {
+        LinkFault::EcuDataOld => !measured.request_valid,
+        LinkFault::UsbDataLost => false, // индикации и связи ещё нет
+    }
+}
+
+/// Калибровка. Режимов калибровки ещё нет, их условия появятся вместе с ними.
+fn calibration_condition(fault: CalibrationFault) -> bool {
+    match fault {
+        CalibrationFault::EngineRunning | CalibrationFault::ResultRejected => false,
     }
 }
 

@@ -158,8 +158,8 @@ fn print_outputs(outputs: &Outputs) -> String {
     let codes: Vec<String> = outputs.fault_codes.iter().map(|code| code.to_string()).collect();
     format!(
         "{:.3} {mode} {} {:.3} {} {} {}",
-        outputs.bridge.target_pct().unwrap_or(0.0),
-        u8::from(outputs.bridge.is_on()),
+        outputs.bridge_command.target_pct().unwrap_or(0.0),
+        u8::from(outputs.bridge_command.is_on()),
         outputs.setpoint_pct,
         outputs.reaction_level,
         u8::from(outputs.rpm_limit_request),

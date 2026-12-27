@@ -76,7 +76,7 @@ impl SetpointGenerator {
     /// Применить пределы: действует наименьший (SETP-03…SETP-09).
     fn apply_limits(&mut self, request: f32, measured: &Measured, previous: &Previous) -> f32 {
         let level_limit = self.level_limit.update(previous.reaction_level, self.setpoint_pct, self.main_request_pct);
-        let position = measured.throttle.pct.filter(|_| measured.throttle.valid);
+        let position = measured.position.pct.filter(|_| measured.position.valid);
         let grip_now = measured.grip.measured_now.then_some(self.main_request_pct);
         let bridge_limit = self.bridge_limit.update(previous.bridge_off_ms, position, grip_now);
         request.min(level_limit.unwrap_or(SETPOINT_MAX_PCT)).min(bridge_limit.unwrap_or(SETPOINT_MAX_PCT))

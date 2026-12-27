@@ -167,7 +167,9 @@ pub enum GripZeroStatus {
 /// Выход измерения.
 #[derive(Clone, Copy, Debug)]
 pub struct Measured {
-    pub throttle: AxisReading,
+    /// Заслонка.
+    pub position: AxisReading,
+    /// Ручка газа.
     pub grip: AxisReading,
     pub grip_zero_status: GripZeroStatus,
     pub throttle_supply_v: f32,
@@ -276,7 +278,7 @@ pub fn flow_mark(cycle: u32, function: u32) -> u32 {
 /// Всё, что контроллер отдаёт за один цикл.
 #[derive(Debug)]
 pub struct Outputs {
-    pub bridge: BridgeCommand,
+    pub bridge_command: BridgeCommand,
     pub mode: Mode,
     pub setpoint_pct: f32,
     pub reaction_level: u8,
@@ -340,7 +342,7 @@ impl Controller {
             start_check_result: control.start_check_result,
         };
         Outputs {
-            bridge: verdict.bridge,
+            bridge_command: verdict.bridge_command,
             mode: control.mode,
             setpoint_pct: setpoint.setpoint_pct,
             reaction_level: verdict.reaction_level,
