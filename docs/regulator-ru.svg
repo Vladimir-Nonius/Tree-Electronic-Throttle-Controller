@@ -21,7 +21,7 @@
 <text x="905" y="148">6. Напряжение</text><text x="905" y="166">мотора</text><text x="905" y="294">7. Предел тока</text>
 <text x="360" y="292">2. Ошибка</text><text x="360" y="310">положения</text>
 <text x="905" y="30">8. Адаптация силы</text><text x="905" y="47">мотора</text><text x="625" y="328">9. Адаптация</text><text x="625" y="345">импульса</text>
-<text x="105" y="450">Формирование</text><text x="105" y="468">задания</text><text x="360" y="459">Измерение</text><text x="905" y="459">Разрешение моста</text>
+<text x="105" y="450">Формирование</text><text x="105" y="468">задания</text><text x="360" y="459">Измерение</text><text x="905" y="459">Защита</text>
 </g>
 <g font-size="12" fill="#5a6b7c" text-anchor="middle">
 <text x="105" y="180">каждую 1 мс</text><text x="360" y="180">каждую 1 мс</text><text x="625" y="102">каждую 1 мс</text><text x="625" y="225">наблюдение 16…64 мс</text><text x="905" y="185">каждую 1 мс</text><text x="905" y="315">каждую 1 мс</text><text x="360" y="326">каждую 1 мс</text><text x="905" y="68">около 1 с</text><text x="625" y="362">после каждого импульса</text>
@@ -45,7 +45,7 @@
 <text x="471" y="76">d ≠ 0</text><text x="471" y="190">d = 0</text>
 <text x="512" y="260">ошибка e, %</text>
 <text x="749" y="100">s</text><text x="749" y="190">s</text><text x="913" y="236">напряжение, В</text><text x="913" y="380">U, В</text>
-<text x="625" y="444" text-anchor="middle" font-weight="700" fill="#1c5f9e">ОБРАТНАЯ СВЯЗЬ</text><text x="625" y="478" text-anchor="middle" fill="#1c5f9e">мост, мотор, заслонка, датчики</text>
+<text x="625" y="444" text-anchor="middle" font-weight="700" fill="#1c5f9e">ОБРАТНАЯ СВЯЗЬ</text><text x="625" y="478" text-anchor="middle" fill="#1c5f9e">защита, мост, мотор, заслонка, датчики</text>
 <text x="350" y="366" text-anchor="end" font-weight="700" fill="#1c5f9e">x, %</text>
 <g fill="#2f7d4f"><text x="488" y="356">x</text><text x="633" y="290">g</text><text x="943" y="98">k_m</text></g>
 </g>

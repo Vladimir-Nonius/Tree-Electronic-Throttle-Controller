@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 0 1024 606" font-family="'Droid Sans','Noto Sans','Liberation Sans',Arial,sans-serif" role="img">
-<title>Архитектура: контур управления заслонкой с обратной связью и контур защиты</title>
+<title>Архитектура: контур управления с обратной связью и защита между управлением и мостом</title>
 <defs>
 <marker id="k" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#33475b"/></marker>
 <marker id="o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#1c5f9e"/></marker>
@@ -12,12 +12,12 @@
 <rect x="-14" y="408" width="1024" height="198" rx="8" fill="#f4f4f4"/>
 </g>
 <g font-size="13" font-weight="700">
-<text x="903" y="167" text-anchor="end" fill="#b3541a">КОНТУР ЗАЩИТЫ, программа</text>
-<text x="918" y="390" text-anchor="end" fill="#1c5f9e">КОНТУР УПРАВЛЕНИЯ, программа</text>
+<text x="800" y="393" text-anchor="end" fill="#1c5f9e">КОНТУР УПРАВЛЕНИЯ, программа</text>
 <text x="14" y="594" fill="#666">КОНТУР УПРАВЛЕНИЯ, аппаратура</text>
 </g>
+<rect x="285" y="16" width="710" height="130" rx="9" fill="#fbe3cc" stroke="#b3541a" stroke-width="2.5"/>
 <g fill="#fff" stroke="#b3541a" stroke-width="1.5">
-<rect x="285" y="56" width="160" height="66" rx="7"/><rect x="555" y="56" width="160" height="66" rx="7"/><rect x="835" y="56" width="160" height="66" rx="7"/>
+<rect x="305" y="54" width="190" height="74" rx="7"/><rect x="545" y="54" width="190" height="74" rx="7"/><rect x="785" y="54" width="190" height="74" rx="7"/>
 </g>
 <g fill="#fff" stroke="#1c5f9e" stroke-width="1.5">
 <rect x="15" y="236" width="160" height="70" rx="7"/><rect x="285" y="236" width="160" height="70" rx="7"/><rect x="555" y="236" width="160" height="70" rx="7"/><rect x="835" y="236" width="160" height="70" rx="7"/>
@@ -25,37 +25,36 @@
 <g fill="#fff" stroke="#777" stroke-width="1.5">
 <rect x="15" y="478" width="130" height="70" rx="7"/><rect x="200" y="478" width="130" height="70" rx="7"/><rect x="420" y="478" width="150" height="70" rx="7"/><rect x="640" y="478" width="110" height="70" rx="7"/><rect x="865" y="478" width="130" height="70" rx="7"/>
 </g>
+<text x="640" y="42" font-size="17" font-weight="700" fill="#8a3f12" text-anchor="middle">ЗАЩИТА: одна функция, три шага подряд</text>
 <g font-size="16" font-weight="700" fill="#1d2b3a" text-anchor="middle">
-<text x="365" y="94">Диагностика</text><text x="635" y="84">Диспетчер</text><text x="635" y="104">неисправностей</text><text x="915" y="84">Индикация</text><text x="915" y="104">и связь</text>
-<text x="95" y="276">Измерение</text><text x="365" y="266">Формирование</text><text x="365" y="286">задания</text><text x="635" y="276">Управление</text><text x="915" y="266">Разрешение</text><text x="915" y="286">моста</text>
+<text x="400" y="82">1. Обнаружить</text><text x="640" y="82">2. Решить</text><text x="880" y="82">3. Исполнить</text>
+<text x="95" y="276">Измерение</text><text x="365" y="266">Формирование</text><text x="365" y="286">задания</text><text x="635" y="276">Управление</text><text x="915" y="266">Индикация</text><text x="915" y="286">и связь</text>
 <text x="80" y="508">Ручка газа,</text><text x="80" y="528">2 датчика</text><text x="265" y="508">2 датчика</text><text x="265" y="528">заслонки</text><text x="495" y="508">Заслонка</text><text x="495" y="528">и пружина</text><text x="695" y="508">Мотор</text><text x="695" y="528">заслонки</text><text x="930" y="518">Мост</text>
 </g>
+<g font-size="12.5" fill="#5a4636" text-anchor="middle">
+<text x="400" y="101">сравнить с пределами</text><text x="400" y="117">из таблицы</text><text x="640" y="101">назначить один</text><text x="640" y="117">уровень реакции 0…4</text><text x="880" y="101">включить или</text><text x="880" y="117">отключить мост</text>
+</g>
 <g fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)">
-<path d="M175 271 H283"/><path d="M445 271 H553"/><path d="M715 271 H833"/><path d="M715 292 H833"/><path d="M930 548 V572 H-4 V271 H13"/>
-<path d="M930 306 V476"/><path d="M865 513 H752"/><path d="M640 513 H572"/><path d="M420 513 H332"/>
-<path d="M55 478 V308"/><path d="M265 478 V440 H105 V308"/>
+<path d="M175 271 H283"/><path d="M445 271 H553"/>
+<path d="M865 513 H752"/><path d="M640 513 H572"/><path d="M420 513 H332"/>
+<path d="M55 478 V308"/><path d="M265 478 V440 H105 V308"/><path d="M930 548 V572 H-4 V271 H13"/>
 </g>
 <path d="M150 306 V356 H635 V310" fill="none" stroke="#1c5f9e" stroke-width="5" marker-end="url(#o)"/>
 <g fill="none" stroke="#b3541a" stroke-width="1.8" marker-end="url(#z)">
-<path d="M120 236 V89 H283"/><path d="M365 236 V124"/><path d="M445 89 H553"/><path d="M715 89 H833"/>
-<path d="M55 236 V24 H635 V54"/>
-<path d="M635 122 V234"/><path d="M635 146 H915 V234"/><path d="M635 146 H425 V234"/><path d="M965 236 V134 H700 V124"/>
+<path d="M495 91 H543"/><path d="M735 91 H783"/>
+<path d="M95 236 V91 H283"/><path d="M320 236 V148"/><path d="M400 146 V234"/><path d="M590 146 V234"/><path d="M665 236 V148"/><path d="M700 236 V148"/><path d="M915 146 V234"/>
 </g>
+<path d="M812 146 V425 H930 V476" fill="none" stroke="#b3541a" stroke-width="3.5" marker-end="url(#z)"/>
 <g font-size="13" fill="#33475b" text-anchor="middle">
-<text x="229" y="247">положение</text><text x="229" y="263">ручки, %</text>
-<text x="499" y="263">задание r, %</text>
-<text x="773" y="247">напряжение</text><text x="773" y="263">мотора U, В</text>
-<text x="808" y="505">напряжение, В</text><text x="773" y="309">запрос</text><text x="773" y="325">отключить мост</text><text x="600" y="566">состояние моста</text><text x="606" y="505">момент</text><text x="376" y="505">угол</text>
+<text x="229" y="247">положение</text><text x="229" y="263">ручки, %</text><text x="499" y="263">задание r, %</text>
+<text x="808" y="505">напряжение, В</text><text x="606" y="505">момент</text><text x="376" y="505">угол</text><text x="600" y="566">состояние моста</text>
 </g>
-<g font-size="13" fill="#33475b">
-<text x="922" y="426" text-anchor="end">коэффициент</text><text x="922" y="442" text-anchor="end">заполнения, %</text>
-<text x="118" y="432">показания, 0…65 520</text>
-</g>
+<text x="118" y="432" font-size="13" fill="#33475b">показания, 0…65 520</text>
 <text x="392" y="380" font-size="16" font-weight="700" fill="#1c5f9e" text-anchor="middle">ОБРАТНАЯ СВЯЗЬ: положение заслонки x, %</text>
 <g font-size="13" fill="#8a3f12">
-<text x="130" y="65">положения, %;</text><text x="130" y="81">состояние моста</text><text x="358" y="216" text-anchor="end">задание r, %</text>
-<text x="499" y="65" text-anchor="middle">код неис-</text><text x="499" y="81" text-anchor="middle">правности</text>
-<text x="345" y="17" text-anchor="middle">код неисправности: значение недостоверно</text>
-<text x="530" y="141" text-anchor="middle">уровень реакции 0…4</text><text x="775" y="130" text-anchor="middle">код неисправности</text><text x="774" y="81" text-anchor="middle">код, уровень</text>
+<text x="103" y="40">положения, %;</text><text x="103" y="56">признаки достоверности;</text><text x="103" y="72">состояние моста</text>
+<text x="314" y="208" text-anchor="end">задание r, %</text><text x="406" y="208">уровень</text><text x="584" y="208" text-anchor="end">уровень</text>
+<text x="707" y="190">напряжение</text><text x="707" y="206">U, В; запрос</text><text x="707" y="222">отключить</text><text x="921" y="208">код, уровень</text>
+<text x="804" y="330" text-anchor="end" font-weight="700">команда мосту:</text><text x="804" y="346" text-anchor="end">коэффициент</text><text x="804" y="362" text-anchor="end">заполнения, %</text>
 </g>
 </svg>
