@@ -150,7 +150,7 @@
 |---|---|---|
 | `Grip` | ручка газа | 11 `OneSensorLost`, 12 `SensorsDisagree`, 13 `BothSensorsLost`, 14 `SupplyOutOfRange`, 15 `OpenAtStart` |
 | `Throttle` | датчики заслонки | 21 `OneSensorLost`, 22 `SensorsDisagree`, 23 `BothSensorsLost`, 24 `SupplyOutOfRange`, 25 `WrongAtStop`, 26 `OnlySensorStuck` |
-| `Motion` | движение заслонки | 31 `OpenTooFar`, 32 `OpenTooFarTooLong`, 33 `SetpointAboveGrip`, 34 `BelowSetpoint`, 35 `SmallOscillation`, 36 `GainAtLimit`, 37 `LargeOscillation`, 38 `SensorsDisagreeTooOpen`, 39 `StopProbeFailed` |
+| `Motion` | движение заслонки | 31 `OpenTooFar`, 32 `OpenTooFarTooLong`, 33 `SetpointAboveGrip`, 34 `BelowSetpoint`, 35 `SmallOscillation`, 36 `GainAtLimit`, 37 `LargeOscillation`, 38 `StopProbeRunning`, 39 `StopProbeFailed` |
 | `Bridge` | мост и сеть | 41 `Overheat`, 42 `Short`, 43 `TooManyShorts`, 44 `SupplyTooLow`, 45 `SupplyBelowRequest`, 46 `Undervoltage`, 47 `MotorOpen` |
 | `Start` | паспорт и стартовая проверка | 51 `ProfileMissing`, 52 `ProfileCopyDamaged`, 53 `ThrottleProfileLost`, 54 `GripProfileLost`, 55 `TravelOrStops`, 56 `MotorFailed`, 57 `SpringSlow` |
 | `Program` | процессор и программа | 61 `Reset`, 62 `TooManyResets`, 63 `VoltageNotNumber`, 64 `FlowMarkMissing`, 65 `CycleLate`, 66 `ProgramDamaged` |

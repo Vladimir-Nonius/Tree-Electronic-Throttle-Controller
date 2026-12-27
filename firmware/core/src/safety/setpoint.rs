@@ -6,6 +6,7 @@
 //! ```
 //!
 //! Предел может только уменьшить задание.
+use super::faults::{Decay, FaultCounter};
 use super::limits::*;
 use super::retained::{Reader, Writer};
 use super::{Measured, Previous, Setpoint, StartKind, flow_mark};
@@ -34,7 +35,7 @@ impl SetpointGenerator {
             main_request_pct: 0.0,
             setpoint_pct: 0.0,
             level_limit: LevelLimit { limit_pct: None, last_level: 0 },
-            bridge_limit: BridgeLimit { limit_pct: None },
+            bridge_limit: BridgeLimit::new(None),
             ecu_floor: EcuFloor::new(),
             crawl: Crawl { grip_never_valid: false, position_pct: 0.0 },
         }
@@ -100,7 +101,7 @@ impl SetpointGenerator {
             main_request_pct: from.f32()?,
             setpoint_pct: from.f32()?,
             level_limit: LevelLimit { limit_pct: from.optional_f32()?, last_level: from.u8()? },
-            bridge_limit: BridgeLimit { limit_pct: from.optional_f32()? },
+            bridge_limit: BridgeLimit::new(from.optional_f32()?),
             ecu_floor: EcuFloor::load(from)?,
             crawl: Crawl { grip_never_valid: from.bool()?, position_pct: from.f32()? },
         })
@@ -157,18 +158,27 @@ impl LevelLimit {
 struct BridgeLimit {
     /// `None`: предела нет.
     limit_pct: Option<f32>,
+    /// Сколько времени водитель уже просит не больше предела. Сброс процессора начинает счёт заново.
+    released: FaultCounter,
 }
 
 impl BridgeLimit {
+    const fn new(limit_pct: Option<f32>) -> Self {
+        Self { limit_pct, released: FaultCounter::new() }
+    }
+
     /// Пока мост отключён дольше 50 мс, предел следует за заслонкой. Мост включили: предел застыл (SETP-08, SETP-09).
-    /// Снимает его только водитель: уменьшает запрос до предела или отпускает ручку (SETP-18).
+    /// Снимает его только водитель: уменьшает запрос до предела или отпускает ручку (SETP-18), и дольше 50 мс без перерыва:
+    /// одно ошибочное показание тягу не вернёт (SETP-21).
     /// `grip_now`: запрос по показанию этого цикла. Нет показания, значит неизвестно, отпущена ли ручка (SETP-20).
     fn update(&mut self, bridge_off_ms: u32, position: Option<f32>, grip_now: Option<f32>) -> Option<f32> {
         if bridge_off_ms > BRIDGE_OFF_MAX_MS {
-            self.limit_pct = Some(position.unwrap_or(0.0).max(0.0));
-        } else {
-            let released = |limit: f32| grip_now.is_some_and(|request| request <= limit.max(GRIP_ZERO_TOLERANCE_PCT));
-            self.limit_pct = self.limit_pct.filter(|limit| !released(*limit));
+            *self = Self::new(Some(position.unwrap_or(0.0).max(0.0)));
+        } else if let Some(limit) = self.limit_pct {
+            let released_now = grip_now.is_some_and(|request| request <= limit.max(GRIP_ZERO_TOLERANCE_PCT));
+            if self.released.update(released_now, GRIP_RELEASE_TIME_MS, Decay::AtOnce) {
+                *self = Self::new(None);
+            }
         }
         self.limit_pct
     }
@@ -293,26 +303,48 @@ mod tests {
         assert_eq!(closed.update(2, 15.0, 7.0), Some(7.0));
     }
 
+    /// Держать ручку на месте. Ответ: предел в последнем цикле.
+    fn hold(limit: &mut BridgeLimit, grip_now: Option<f32>, time_ms: u32) -> Option<f32> {
+        (0..time_ms).map(|_| limit.update(0, Some(18.0), grip_now)).last().unwrap()
+    }
+
     /// Мост отключён 51 мс: предел следует за заслонкой 40 → 20 %. Включили: 20 % до отпускания ручки.
     #[test]
     fn thrust_returns_only_by_driver() {
-        let mut limit = BridgeLimit { limit_pct: None };
+        let mut limit = BridgeLimit::new(None);
         assert_eq!(limit.update(50, Some(40.0), Some(60.0)), None);
         assert_eq!(limit.update(51, Some(40.0), Some(60.0)), Some(40.0));
         assert_eq!(limit.update(52, Some(20.0), Some(60.0)), Some(20.0));
         assert_eq!(limit.update(0, Some(18.0), Some(60.0)), Some(20.0));
-        assert_eq!(limit.update(0, Some(18.0), None), Some(20.0)); // показания ручки нет: предел остаётся
-        assert_eq!(limit.update(0, Some(18.0), Some(20.0)), None);
-        assert_eq!(limit.update(0, Some(18.0), Some(60.0)), None);
+        assert_eq!(hold(&mut limit, None, 200), Some(20.0)); // показания ручки нет: предел остаётся
+        assert_eq!(hold(&mut limit, Some(20.0), 51), None);
+        assert_eq!(hold(&mut limit, Some(60.0), 1), None);
+    }
+
+    /// SETP-21: ручка отпущена 50 мс, и одно показание этому противоречит или его нет. Счёт начинается заново.
+    #[test]
+    fn release_must_last_without_a_break() {
+        for interruption in [Some(60.0), None] {
+            let mut limit = BridgeLimit::new(Some(20.0));
+            assert_eq!(hold(&mut limit, Some(0.0), 50), Some(20.0));
+            assert_eq!(hold(&mut limit, interruption, 1), Some(20.0));
+            assert_eq!(hold(&mut limit, Some(0.0), 50), Some(20.0));
+            assert_eq!(hold(&mut limit, Some(0.0), 1), None);
+        }
+        // Мост снова отключали: прежние 50 мс не считаются.
+        let mut limit = BridgeLimit::new(Some(20.0));
+        hold(&mut limit, Some(0.0), 50);
+        limit.update(BRIDGE_OFF_MAX_MS + 1, Some(10.0), Some(0.0));
+        assert_eq!(hold(&mut limit, Some(0.0), 50), Some(10.0));
     }
 
     /// Заслонка закрылась до 0 %: предел 0 %, снимает его ручка не больше 5 %. Нет положения: предел тоже 0 %.
     #[test]
     fn closed_throttle_limit_released_at_tolerance() {
-        let mut limit = BridgeLimit { limit_pct: None };
+        let mut limit = BridgeLimit::new(None);
         assert_eq!(limit.update(500, None, Some(60.0)), Some(0.0));
-        assert_eq!(limit.update(0, Some(0.0), Some(5.1)), Some(0.0));
-        assert_eq!(limit.update(0, Some(0.0), Some(5.0)), None);
+        assert_eq!(hold(&mut limit, Some(5.1), 200), Some(0.0));
+        assert_eq!(hold(&mut limit, Some(5.0), 51), None);
     }
 
     /// Последняя добавка 4 %, связь пропала: через 1 с 7 %, через 2 с 10 %. Вернулась: через 1 с 5 %, через 2 с 0 %.

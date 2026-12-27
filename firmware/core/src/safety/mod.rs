@@ -153,6 +153,17 @@ impl AxisReading {
             (None, None) => false,
         }
     }
+
+    /// Какой датчик неисправен, если заслонка на упоре «закрыто». Пропавший датчик упору не соответствует.
+    /// `None`: определить нельзя, соответствуют оба или ни один (PROT-20, PROT-21).
+    pub fn faulty_at_stop(&self) -> Option<Sensor> {
+        let fits = |sensor: Option<f32>| sensor.is_some_and(|position| position.abs() <= limits::STOP_TOLERANCE_PCT);
+        match (fits(self.main_pct), fits(self.backup_pct)) {
+            (false, true) => Some(Sensor::Main),
+            (true, false) => Some(Sensor::Backup),
+            (true, true) | (false, false) => None,
+        }
+    }
 }
 
 /// Ноль ручки газа.
@@ -254,6 +265,8 @@ pub struct Previous {
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
     pub start_check_result: StartCheckResult,
+    /// Датчик заслонки, который ошибся при проверке на упоре в пути (PROT-22).
+    pub probe_faulty_sensor: Option<Sensor>,
 }
 
 impl Previous {
@@ -264,6 +277,7 @@ impl Previous {
             fault_codes: FaultCodes::default(),
             bridge_off_ms: protection::BRIDGE_OFF_LONG_MS,
             start_check_result: StartCheckResult::default(),
+            probe_faulty_sensor: None,
         }
     }
 }
@@ -280,6 +294,8 @@ pub fn flow_mark(cycle: u32, function: u32) -> u32 {
 pub struct Outputs {
     pub bridge_command: BridgeCommand,
     pub mode: Mode,
+    /// Положение заслонки, которому верит контроллер. `None`: достоверного положения ещё не было.
+    pub position_pct: Option<f32>,
     pub setpoint_pct: f32,
     pub reaction_level: u8,
     pub rpm_limit_request: bool,
@@ -288,7 +304,7 @@ pub struct Outputs {
 }
 
 /// Размер сохранённого состояния, байт.
-pub const RETAINED_SIZE: usize = 512;
+pub const RETAINED_SIZE: usize = 640;
 
 /// Пять функций архитектуры без индикации и связи. Состояние каждой видит только она сама.
 #[derive(Debug)]
@@ -340,10 +356,12 @@ impl Controller {
             fault_codes: verdict.fault_codes,
             bridge_off_ms: verdict.bridge_off_ms,
             start_check_result: control.start_check_result,
+            probe_faulty_sensor: verdict.probe_faulty_sensor,
         };
         Outputs {
             bridge_command: verdict.bridge_command,
             mode: control.mode,
+            position_pct: measured.position.pct,
             setpoint_pct: setpoint.setpoint_pct,
             reaction_level: verdict.reaction_level,
             rpm_limit_request: verdict.rpm_limit_request,
@@ -385,6 +403,7 @@ impl Controller {
             fault_codes: protection.latched_codes(),
             bridge_off_ms: protection.bridge_off_ms(),
             start_check_result: StartCheckResult::default(),
+            probe_faulty_sensor: protection.probe_faulty_sensor(),
         };
         Some(Self { cycle: 0, measurement, setpoint, control, protection, previous })
     }

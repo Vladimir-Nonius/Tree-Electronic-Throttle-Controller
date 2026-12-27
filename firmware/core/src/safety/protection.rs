@@ -6,14 +6,15 @@
 //! 2. решить: наибольший уровень из действующих и закреплённых кодов;
 //! 3. исполнить: включить или отключить мост.
 use super::faults::{
-    BridgeFault, CalibrationFault, FAULT_COUNT, FAULT_TABLE, Fault, FaultCodes, FaultCounter, GripFault, LinkFault, MotionFault,
-    ProgramFault, StartFault, ThrottleFault,
+    BridgeFault, CalibrationFault, Decay, FAULT_COUNT, FAULT_TABLE, Fault, FaultCodes, FaultCounter, GripFault, LinkFault,
+    MotionFault, ProgramFault, StartFault, ThrottleFault,
 };
 use super::limits::*;
 use super::measurement::differ;
 use super::retained::{Reader, Writer};
 use super::{
-    AxisReading, BridgeStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus, Setpoint, StartKind, flow_mark,
+    AxisReading, BridgeStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus, Sensor, Setpoint, StartKind,
+    flow_mark,
 };
 
 /// Время отключения моста, когда настоящее неизвестно: заведомо «долго» (STRT-06).
@@ -63,6 +64,8 @@ pub struct Verdict {
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
     pub rpm_limit_request: bool,
+    /// Датчик заслонки, который ошибся при проверке на упоре в пути. Действует до выключения зажигания (PROT-22).
+    pub probe_faulty_sensor: Option<Sensor>,
 }
 
 /// Защита и её память.
@@ -94,7 +97,7 @@ impl Protection {
         if inputs.measured.start_kind == StartKind::Ignition {
             *self = Self::blank(); // PROT-06, PROT-18
         }
-        self.observer.update(inputs, self.bridge_was_on);
+        self.observer.update(inputs, self.bridge_was_on, self.bridge_off_ms, self.latched_codes);
         let found = self.check_table(inputs);
         let fault_codes = found.codes;
         let reaction_level = fault_codes.highest_level(); // PROT-05
@@ -106,6 +109,7 @@ impl Protection {
             fault_codes,
             bridge_off_ms: self.bridge_off_ms,
             rpm_limit_request: rpm_limit_request(reaction_level, inputs.control.mode),
+            probe_faulty_sensor: self.probe_faulty_sensor(),
         }
     }
 
@@ -147,6 +151,10 @@ impl Protection {
 
     pub fn bridge_off_ms(&self) -> u32 {
         self.bridge_off_ms
+    }
+
+    pub fn probe_faulty_sensor(&self) -> Option<Sensor> {
+        self.observer.stop_probe.faulty_sensor
     }
 
     /// Сохранить то, что нельзя определить заново (STRT-05).
@@ -211,6 +219,7 @@ struct Observer {
     small_swings: AxisSwings,
     large_swings: AxisSwings,
     retry: BridgeRetry,
+    stop_probe: StopProbe,
 }
 
 impl Observer {
@@ -221,16 +230,40 @@ impl Observer {
             small_swings: AxisSwings::new(OSCILLATION_PCT, OSCILLATION_COUNT, OSCILLATION_WINDOW_MS),
             large_swings: AxisSwings::new(OSCILLATION_MAX_PCT, OSCILLATION_MAX_COUNT, OSCILLATION_MAX_WINDOW_MS),
             retry: BridgeRetry::new(),
+            stop_probe: StopProbe::new(),
         }
     }
 
-    fn update(&mut self, inputs: &ProtectionInputs, bridge_was_on: bool) {
+    /// Время отключения моста и закреплённые коды взяты из прошлого цикла.
+    fn update(&mut self, inputs: &ProtectionInputs, bridge_was_on: bool, bridge_off_ms: u32, latched_codes: FaultCodes) {
         let measured = inputs.measured;
         self.setpoints.push(inputs.setpoint.setpoint_pct);
         self.grips.push(measured.grip.pct.unwrap_or(0.0).max(0.0));
-        self.small_swings.update(inputs);
-        self.large_swings.update(inputs);
+        let bridge_drives = bridge_off_ms == 0;
+        self.small_swings.update(inputs, bridge_drives);
+        self.large_swings.update(inputs, bridge_drives);
         self.retry.update(bridge_status(measured), bridge_was_on);
+        if follows_setpoint(inputs.control.mode) {
+            let disagree_too_open = self.disagree_too_open(&measured.position);
+            self.stop_probe.update(&measured.position, disagree_too_open, only_doubtful_sensor_left(latched_codes));
+        }
+    }
+
+    /// Датчики заслонки не согласованы, и большее положение больше наибольшего задания (первый повод для проверки на упоре).
+    fn disagree_too_open(&self, position: &AxisReading) -> bool {
+        let sensors = [position.main_pct, position.backup_pct];
+        differ(position.main_pct, position.backup_pct, MISMATCH_SLOW_PCT)
+            && sensors.into_iter().flatten().any(|pct| self.too_open(pct))
+    }
+
+    /// Положение больше наибольшего задания за окно отставания (PROT-11).
+    fn too_open(&self, position_pct: f32) -> bool {
+        position_pct > self.setpoints.highest() + OVERSHOOT_PCT
+    }
+
+    /// Положение меньше наименьшего задания за окно отставания (PROT-11).
+    fn too_closed(&self, position_pct: f32, tolerance_pct: f32) -> bool {
+        position_pct < self.setpoints.lowest() - tolerance_pct
     }
 
     /// Выполнено ли условие неисправности в этом цикле. Каждую группу проверяет своя функция.
@@ -239,7 +272,7 @@ impl Observer {
     fn condition(&self, fault: Fault, inputs: &ProtectionInputs) -> bool {
         match fault {
             Fault::Grip(fault) => grip_condition(fault, inputs.measured),
-            Fault::Throttle(fault) => throttle_condition(fault, inputs),
+            Fault::Throttle(fault) => self.throttle_condition(fault, inputs),
             Fault::Motion(fault) => self.motion_condition(fault, inputs),
             Fault::Bridge(fault) => self.bridge_condition(fault, inputs.measured),
             Fault::Start(fault) => start_condition(fault, inputs),
@@ -253,18 +286,31 @@ impl Observer {
     fn motion_condition(&self, fault: MotionFault, inputs: &ProtectionInputs) -> bool {
         let (grip, position) = (&inputs.measured.grip, &inputs.measured.position);
         match fault {
-            MotionFault::OpenTooFar | MotionFault::OpenTooFarTooLong => {
-                position.every_valid_sensor(|pct| pct > self.setpoints.highest() + OVERSHOOT_PCT)
-            }
+            MotionFault::OpenTooFar | MotionFault::OpenTooFarTooLong => position.every_valid_sensor(|pct| self.too_open(pct)),
+            MotionFault::StopProbeRunning => self.stop_probe.running(),
+            MotionFault::StopProbeFailed => self.stop_probe.failed,
             MotionFault::SetpointAboveGrip => {
                 grip.valid && inputs.setpoint.setpoint_pct > self.grips.highest() + OPEN_OVER_GRIP_FAULT_PCT
             }
-            MotionFault::BelowSetpoint => {
-                position.valid && position.pct.is_some_and(|pct| pct < self.setpoints.lowest() - STUCK_PCT)
-            }
+            MotionFault::BelowSetpoint => position.valid && position.pct.is_some_and(|pct| self.too_closed(pct, STUCK_PCT)),
             MotionFault::SmallOscillation => self.small_swings.too_many(position, inputs.cycle),
             MotionFault::LargeOscillation => self.large_swings.too_many(position, inputs.cycle),
             MotionFault::GainAtLimit => false, // регулятора ещё нет
+        }
+    }
+
+    /// Датчики заслонки.
+    fn throttle_condition(&self, fault: ThrottleFault, inputs: &ProtectionInputs) -> bool {
+        let position = &inputs.measured.position;
+        match fault {
+            ThrottleFault::OneSensorLost => one_sensor_lost(position),
+            ThrottleFault::SensorsDisagree => differ(position.main_pct, position.backup_pct, MISMATCH_SLOW_PCT),
+            ThrottleFault::BothSensorsLost => both_sensors_lost(position),
+            ThrottleFault::SupplyOutOfRange => sensor_supply_bad(inputs.measured.throttle_supply_v),
+            ThrottleFault::WrongAtStop => inputs.control.start_check_result.faulty_sensor.is_some(),
+            ThrottleFault::OnlySensorStuck => {
+                one_sensor_lost(position) && position.every_valid_sensor(|pct| self.too_closed(pct, SINGLE_STUCK_PCT))
+            }
         }
     }
 
@@ -281,17 +327,19 @@ impl Observer {
         }
     }
 
-    /// Сохраняем последнее задание и повторное включение моста. Последним заданием после сброса заполняем всё окно:
-    /// так частые сбросы не прячут заклинившую заслонку. Ручка своё положение покажет сама.
+    /// Сохраняем последнее задание, повторное включение моста и проверку на упоре. Последним заданием после сброса
+    /// заполняем всё окно: так частые сбросы не прячут заклинившую заслонку. Ручка своё положение покажет сама.
     fn save(&self, to: &mut Writer) {
         to.f32(self.setpoints.newest());
         self.retry.save(to);
+        self.stop_probe.save(to);
     }
 
     fn load(from: &mut Reader) -> Option<Self> {
         let mut observer = Self::new();
         observer.setpoints.push(from.f32()?);
         observer.retry = BridgeRetry::load(from)?;
+        observer.stop_probe = StopProbe::load(from)?;
         Some(observer)
     }
 }
@@ -305,18 +353,6 @@ fn grip_condition(fault: GripFault, measured: &Measured) -> bool {
         GripFault::BothSensorsLost => both_sensors_lost(grip) && measured.grip_profile_status != ProfileStatus::BothCopiesDamaged,
         GripFault::SupplyOutOfRange => sensor_supply_bad(measured.grip_supply_1_v) || sensor_supply_bad(measured.grip_supply_2_v),
         GripFault::OpenAtStart => measured.grip_zero_status == GripZeroStatus::WaitingRelease,
-    }
-}
-
-/// Датчики заслонки.
-fn throttle_condition(fault: ThrottleFault, inputs: &ProtectionInputs) -> bool {
-    let position = &inputs.measured.position;
-    match fault {
-        ThrottleFault::OneSensorLost => one_sensor_lost(position),
-        ThrottleFault::SensorsDisagree => differ(position.main_pct, position.backup_pct, MISMATCH_SLOW_PCT),
-        ThrottleFault::BothSensorsLost => both_sensors_lost(position),
-        ThrottleFault::SupplyOutOfRange => sensor_supply_bad(inputs.measured.throttle_supply_v),
-        ThrottleFault::WrongAtStop => inputs.control.start_check_result.faulty_sensor.is_some(),
     }
 }
 
@@ -360,6 +396,11 @@ fn calibration_condition(fault: CalibrationFault) -> bool {
     match fault {
         CalibrationFault::EngineRunning | CalibrationFault::ResultRejected => false,
     }
+}
+
+/// Обязана ли заслонка в этом режиме следовать заданию.
+fn follows_setpoint(mode: Mode) -> bool {
+    matches!(mode, Mode::Normal | Mode::ForcedClosing)
 }
 
 /// Недостоверен ровно один датчик оси (коды 11, 21).
@@ -496,10 +537,11 @@ impl AxisSwings {
         Self { main: still, backup: still, setpoint: Swings::new(OSCILLATION_PCT), allowed_turns, window_ms }
     }
 
-    /// Считаем, только пока заслонка обязана следовать заданию. В стартовой проверке она движется без него.
+    /// Считаем, только пока заслонка обязана следовать заданию. В стартовой проверке она движется без него,
+    /// а без моста её закрывает пружина, и она отскакивает от упора.
     /// Принудительное закрытие счёт не обнуляет: крупная раскачка сама его включает.
-    fn update(&mut self, inputs: &ProtectionInputs) {
-        if !matches!(inputs.control.mode, Mode::Normal | Mode::ForcedClosing) {
+    fn update(&mut self, inputs: &ProtectionInputs, bridge_drives: bool) {
+        if !bridge_drives || !follows_setpoint(inputs.control.mode) {
             *self = Self::new(self.main.min_swing_pct, self.allowed_turns, self.window_ms);
             return;
         }
@@ -567,5 +609,79 @@ impl BridgeRetry {
         let pause_left_ms = from.u32()?;
         let cause = if from.bool()? { BridgeStatus::Short } else { BridgeStatus::Overheat };
         Some(Self { pause_left_ms, cause, shorts: from.u32()? })
+    }
+}
+
+// ---------------------------------------------------------------- проверка датчиков на упоре в пути
+
+/// Датчики заслонки были не согласованы, и остался один: он мог ошибаться и раньше (PROT-21).
+/// Если неисправный датчик нашла стартовая проверка, оставшийся на упоре уже проверен.
+fn only_doubtful_sensor_left(latched_codes: FaultCodes) -> bool {
+    let has = |fault| latched_codes.has(Fault::Throttle(fault));
+    has(ThrottleFault::SensorsDisagree) && has(ThrottleFault::OneSensorLost) && !has(ThrottleFault::WrongAtStop)
+}
+
+/// Мост отключён, заслонку закрывает пружина. На упоре видно, какой датчик ошибается (PROT-20).
+#[derive(Clone, Copy, Debug)]
+struct StopProbe {
+    /// Сколько времени датчики не согласованы, а заслонка открыта больше задания.
+    too_open: FaultCounter,
+    /// Который цикл проверки идёт. Ноль: проверки нет.
+    running_ms: u32,
+    /// Кто ошибся. Датчик исключён до выключения зажигания, поэтому второй проверки не бывает.
+    faulty_sensor: Option<Sensor>,
+    /// Найти неисправный датчик не удалось (код 39).
+    failed: bool,
+}
+
+impl StopProbe {
+    const fn new() -> Self {
+        Self { too_open: FaultCounter::new(), running_ms: 0, faulty_sensor: None, failed: false }
+    }
+
+    fn running(&self) -> bool {
+        self.running_ms > 0
+    }
+
+    fn update(&mut self, position: &AxisReading, disagree_too_open: bool, only_doubtful_left: bool) {
+        let too_long = self.too_open.update(disagree_too_open, OVERSHOOT_OFF_TIME_MS, Decay::AtOnce);
+        if self.running_ms >= STOP_PROBE_TIME_MS {
+            self.running_ms = 0;
+        } else if self.running() || (self.faulty_sensor.is_none() && (too_long || only_doubtful_left)) {
+            self.running_ms = self.running_ms.saturating_add(1);
+        }
+        if self.running_ms == STOP_PROBE_TIME_MS {
+            self.compare_with_stop(position);
+        }
+    }
+
+    /// Последний цикл проверки: заслонка уже не отскакивает от упора, а мост ещё отключён (PROT-20).
+    /// В следующем цикле измерение уже не верит неисправному датчику, и предел тяги берут по исправному (PROT-22).
+    fn compare_with_stop(&mut self, position: &AxisReading) {
+        self.faulty_sensor = position.faulty_at_stop();
+        self.failed = self.faulty_sensor.is_none();
+    }
+
+    fn save(&self, to: &mut Writer) {
+        self.too_open.save(to);
+        to.u32(self.running_ms);
+        to.u8(match self.faulty_sensor {
+            None => 0,
+            Some(Sensor::Main) => 1,
+            Some(Sensor::Backup) => 2,
+        });
+    }
+
+    fn load(from: &mut Reader) -> Option<Self> {
+        Some(Self {
+            too_open: FaultCounter::load(from)?,
+            running_ms: from.u32()?,
+            faulty_sensor: match from.u8()? {
+                1 => Some(Sensor::Main),
+                2 => Some(Sensor::Backup),
+                _ => None,
+            },
+            failed: false,
+        })
     }
 }

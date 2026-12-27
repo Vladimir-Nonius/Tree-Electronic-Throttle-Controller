@@ -325,3 +325,22 @@ fn moved_every_sensor(now: &AxisReading, start: &AxisReading, condition: impl Fn
     let [main, backup] = changes(now, start);
     AxisReading { main_pct: main, backup_pct: backup, ..AxisReading::default() }.every_valid_sensor(condition)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(position: f32) -> AxisReading {
+        AxisReading { main_pct: Some(position), backup_pct: Some(position), ..AxisReading::default() }
+    }
+
+    /// STRT-13, код 56: просили открыть, а заслонка закрывается больше чем на 2 %.
+    #[test]
+    fn closing_instead_of_opening_fails_the_motor() {
+        let mut check = StartCheck { stage: Stage::Try, stage_start: at(10.0), ..StartCheck::new() };
+        check.try_to_move(&at(8.1));
+        assert!(!check.result.motor_failed && check.stage == Stage::Try);
+        check.try_to_move(&at(7.9));
+        assert!(check.result.motor_failed && check.finished());
+    }
+}

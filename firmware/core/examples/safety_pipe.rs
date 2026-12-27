@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `new -` или `new <hex>` | `ok` |
 //! | `retained` | сохранённое состояние, шестнадцатеричное |
-//! | `step` и 23 поля | `target_pct mode bridge_on setpoint_pct reaction_level rpm_limit_request codes` |
+//! | `step` и 23 поля | `target_pct mode bridge_on setpoint_pct reaction_level rpm_limit_request codes position_pct` |
 //!
 //! Если команду нельзя разобрать, ответ начинается со слова `error`.
 use std::io::{BufRead, Write};
@@ -12,8 +12,8 @@ use std::str::{FromStr, SplitWhitespace};
 
 use tetc_core::safety::{AxisProfile, BridgeStatus, Controller, Inputs, Mode, Outputs, ProfileStatus, SensorEnds, StartKind};
 
-/// Образец износа стенда: без моста пружина закрывает заслонку за 80 мс.
-const SPRING_REFERENCE_MS: f32 = 80.0;
+/// Образец износа стенда: без моста пружина закрывает заслонку за 110 мс, измерено 24.12.2026.
+const SPRING_REFERENCE_MS: f32 = 110.0;
 
 fn main() {
     let mut controller = Controller::new(None);
@@ -157,12 +157,13 @@ fn print_outputs(outputs: &Outputs) -> String {
     };
     let codes: Vec<String> = outputs.fault_codes.iter().map(|code| code.to_string()).collect();
     format!(
-        "{:.3} {mode} {} {:.3} {} {} {}",
+        "{:.3} {mode} {} {:.3} {} {} {} {}",
         outputs.bridge_command.target_pct().unwrap_or(0.0),
         u8::from(outputs.bridge_command.is_on()),
         outputs.setpoint_pct,
         outputs.reaction_level,
         u8::from(outputs.rpm_limit_request),
         if codes.is_empty() { "-".into() } else { codes.join(",") },
+        outputs.position_pct.map_or_else(|| "-".into(), |position| format!("{position:.3}")),
     )
 }

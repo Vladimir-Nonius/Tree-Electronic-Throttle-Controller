@@ -56,6 +56,7 @@ pub enum ThrottleFault {
     BothSensorsLost,
     SupplyOutOfRange,
     WrongAtStop,
+    OnlySensorStuck,
 }
 
 /// Движение заслонки.
@@ -68,6 +69,8 @@ pub enum MotionFault {
     SmallOscillation,
     GainAtLimit,
     LargeOscillation,
+    StopProbeRunning,
+    StopProbeFailed,
 }
 
 /// Мост и сеть.
@@ -183,7 +186,7 @@ const fn row(
 }
 
 /// Число строк таблицы.
-pub const FAULT_COUNT: usize = 41;
+pub const FAULT_COUNT: usize = 44;
 
 /// Все проверки защиты. Порядок строк и граф как в документе.
 #[rustfmt::skip]
@@ -201,9 +204,12 @@ pub const FAULT_TABLE: [FaultRow; FAULT_COUNT] = [
     row(23, Fault::Throttle(ThrottleFault::BothSensorsLost), SENSOR_FAULT_TIME_MS, 3, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
     row(24, Fault::Throttle(ThrottleFault::SupplyOutOfRange), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
     row(25, Fault::Throttle(ThrottleFault::WrongAtStop), 0, 1, YES, NO, START, AtOnce),
-    // 3. Движение заслонки
+    row(26, Fault::Throttle(ThrottleFault::OnlySensorStuck), SINGLE_STUCK_TIME_MS, 3, YES, NO, NORMAL, AtOnce),
+    // 3. Движение заслонки. Запрет строки 38 длится stop_probe_time_ms
     row(31, Fault::Motion(MotionFault::OpenTooFar), OVERSHOOT_TIME_MS, 1, YES, NO, NORMAL | FORCED, AtOnce),
     row(32, Fault::Motion(MotionFault::OpenTooFarTooLong), OVERSHOOT_OFF_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
+    row(38, Fault::Motion(MotionFault::StopProbeRunning), 0, 1, YES, YES, NORMAL | FORCED, AtOnce),
+    row(39, Fault::Motion(MotionFault::StopProbeFailed), 0, 4, YES, NO, NORMAL | FORCED, AtOnce),
     row(33, Fault::Motion(MotionFault::SetpointAboveGrip), OVERSHOOT_TIME_MS, 4, YES, NO, NORMAL | FORCED, AtOnce),
     row(34, Fault::Motion(MotionFault::BelowSetpoint), STUCK_TIME_MS, 0, NO, NO, NORMAL, AtOnce),
     row(35, Fault::Motion(MotionFault::SmallOscillation), 0, 0, NO, NO, NORMAL, AtOnce),

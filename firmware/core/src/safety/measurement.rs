@@ -45,6 +45,9 @@ impl Measurement {
         if let Some(sensor) = previous.start_check_result.faulty_sensor {
             self.throttle.exclude(sensor); // MEAS-18
         }
+        if let Some(sensor) = previous.probe_faulty_sensor {
+            self.throttle.exclude(sensor); // MEAS-29
+        }
         self.supplies.update(inputs);
         let position = self.measure_throttle(inputs);
         let grip = self.measure_grip(inputs);
@@ -72,7 +75,7 @@ impl Measurement {
         }
     }
 
-    /// Положение заслонки по двум датчикам (MEAS-01, MEAS-04, MEAS-09).
+    /// Положение заслонки по двум датчикам (MEAS-01, MEAS-04, MEAS-09, MEAS-28).
     fn measure_throttle(&mut self, inputs: &Inputs) -> AxisReading {
         let profile = &inputs.throttle_profile;
         let position_1 = position_pct(inputs.throttle_raw_1, self.supplies.throttle, &profile.sensor_1);
@@ -80,7 +83,7 @@ impl Measurement {
         self.throttle.step(main_first(profile, position_1, position_2), &THROTTLE_RULES)
     }
 
-    /// Положение ручки по двум датчикам, от принятого нуля (MEAS-08, MEAS-13, MEAS-19, MEAS-23).
+    /// Положение ручки по двум датчикам, от принятого нуля (MEAS-08, MEAS-13, MEAS-19, MEAS-23, MEAS-28).
     fn measure_grip(&mut self, inputs: &Inputs) -> AxisReading {
         let from_profile = self.grip.step(grip_positions(inputs, &self.supplies), &GRIP_RULES);
         self.grip_zero.update(&from_profile, self.grip.sensors_agree(&from_profile));
@@ -290,7 +293,7 @@ impl Axis {
         }
     }
 
-    /// Больше не использовать датчик до выключения зажигания (MEAS-18, MEAS-23).
+    /// Больше не использовать датчик до выключения зажигания (MEAS-18, MEAS-23, MEAS-29).
     fn exclude(&mut self, sensor: Sensor) {
         match sensor {
             Sensor::Main => self.main.excluded = true,
@@ -303,7 +306,7 @@ impl Axis {
         let main = self.main.check(positions.main, rules.step_max_pct);
         let backup = self.backup.check(positions.backup, rules.step_max_pct);
         self.check_agreement(main, backup, rules.mismatch_pct);
-        let chosen = self.choose(main, backup, rules.safe_side);
+        let chosen = self.choose(main, backup, rules);
         self.last_valid_pct = chosen.or(self.last_valid_pct);
         let any_sensor_left = !(self.main.excluded && self.backup.excluded);
         AxisReading {
@@ -324,14 +327,16 @@ impl Axis {
     }
 
     /// Положение в этом цикле. `None`: нужный датчик ненадолго пропал, действует последнее достоверное (MEAS-07).
-    fn choose(&self, main: Option<f32>, backup: Option<f32>, safe_side: SafeSide) -> Option<f32> {
+    /// Датчики разошлись: безопасное положение берём сразу, закрепление здесь ни при чём (MEAS-28).
+    fn choose(&self, main: Option<f32>, backup: Option<f32>, rules: &AxisRules) -> Option<f32> {
         if self.main.excluded {
             return backup; // MEAS-06
         }
-        if self.backup.excluded || !self.mismatched {
+        let apart = self.mismatched || differ(main, backup, rules.mismatch_pct);
+        if self.backup.excluded || !apart {
             return main; // MEAS-05
         }
-        match safe_side {
+        match rules.safe_side {
             SafeSide::Smaller => Some(main?.min(backup?)), // MEAS-08
             SafeSide::Larger => Some(main?.max(backup?)),  // MEAS-09
         }
@@ -677,18 +682,22 @@ mod tests {
         assert_eq!((nothing.pct, nothing.valid), (None, false));
     }
 
-    /// Датчики разошлись дольше 50 мс: у ручки меньшее, у заслонки большее. И так до выключения зажигания.
+    /// Датчики разошлись: у ручки меньшее, у заслонки большее, с первого же цикла (MEAS-28).
+    /// Дольше 50 мс: и так до выключения зажигания, даже если они снова сошлись (MEAS-08, MEAS-09).
     #[test]
     fn mismatch_takes_safe_side() {
         let mut grip = Axis::new();
         let mut throttle = Axis::new();
         for _ in 0..50 {
-            assert_eq!(grip.step(pair(40.0, 30.0), &GRIP_RULES).pct, Some(40.0));
-            assert_eq!(throttle.step(pair(30.0, 40.0), &THROTTLE_RULES).pct, Some(30.0));
+            assert_eq!(grip.step(pair(40.0, 30.0), &GRIP_RULES).pct, Some(30.0));
+            assert_eq!(throttle.step(pair(30.0, 40.0), &THROTTLE_RULES).pct, Some(40.0));
         }
-        assert_eq!(grip.step(pair(40.0, 30.0), &GRIP_RULES).pct, Some(30.0));
-        assert_eq!(throttle.step(pair(30.0, 40.0), &THROTTLE_RULES).pct, Some(40.0));
+        assert_eq!(grip.step(pair(31.0, 30.0), &GRIP_RULES).pct, Some(31.0));
+        assert_eq!(throttle.step(pair(37.0, 38.0), &THROTTLE_RULES).pct, Some(37.0));
+        grip.step(pair(40.0, 30.0), &GRIP_RULES);
+        throttle.step(pair(30.0, 40.0), &THROTTLE_RULES);
         assert_eq!(grip.step(pair(31.0, 30.0), &GRIP_RULES).pct, Some(30.0));
+        assert_eq!(throttle.step(pair(37.0, 38.0), &THROTTLE_RULES).pct, Some(38.0));
     }
 
     /// При включении ручка на 3 %: это ноль. В пути ручка устойчиво на 1 %: через 100 мс ноль 1 %.
@@ -707,6 +716,14 @@ mod tests {
             zero.update(&reading(-9.0, -9.0), true);
         }
         assert_eq!(zero.zero_pct, -2.0); // не дальше 5 % от нуля при включении
+    }
+
+    /// MEAS-13: при включении ручка на 8 % ниже нуля паспорта, это больше допуска. Нулём становится нижний предел.
+    #[test]
+    fn zero_below_tolerance_is_limited() {
+        let mut zero = GripZero::not_taken();
+        zero.update(&reading(-8.0, -8.0), true);
+        assert_eq!((zero.zero_pct, zero.status()), (-5.0, GripZeroStatus::Accepted));
     }
 
     /// Датчики не согласованы: ноль в пути не меняем.
