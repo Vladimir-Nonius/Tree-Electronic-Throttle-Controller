@@ -325,13 +325,51 @@
 5. Функцию можно прочесть за один раз. Вычислений, не нужных для безопасности, в ней нет.
 6. После любого изменения защиты проверяют все строки таблицы, а не только изменённую.
 
-### Если программа не выполняется
+### Если заслонка открыта больше задания
 
-Зависшая программа не может отключить мост сама. Это делает аппаратура или слой платы:
+**Предварительно.** Мотор и пружина вместе закрывают заслонку сильнее, чем одна пружина. Поэтому мост отключают в последнюю очередь:
 
-- В конце каждого полного цикла защита перезапускает watchdog. Если программа остановилась, watchdog сбрасывает процессор через `watchdog_timeout_ms`.
+1. Управление закрывает заслонку с наибольшим разрешённым током.
+2. Если заслонка закрылась, движение продолжается с пределом `limp_setpoint_max_pct`.
+3. Если заслонка не закрылась, защита отключает мост: возможно, заслонку удерживает он сам. Одновременно защита просит ЭБУ ограничить обороты.
+
+## Контроль процессора
+
+Процессор в контроллере один. За ним следят он сам и независимая аппаратура.
+
+| кто проверяет | что проверяет | когда |
+|---|---|---|
+| программа | целостность программы и физического паспорта по контрольной сумме | при старте и частями в каждом цикле |
+| программа | оперативную память | при старте |
+| программа | частоту процессора по независимому генератору | в каждом цикле |
+| защита | каждая функция выполнена в этом цикле и в правильном порядке | в каждом цикле |
+| аппаратура | процессор отвечает вовремя и правильно, его питание в норме | постоянно |
+
+На новой плате аппаратный контроль выполняет микросхема питания TLF35585. Она задаёт процессору вопрос и ждёт правильный ответ. На стенде есть только watchdog внутри процессора.
+
+### Кто отвечает на вопрос
+
+**Отвечает только защита.** Отдельная функция ответа недопустима: она может работать, когда остальные не работают.
+
+Защита отвечает, только если выполнены все функции:
+
+1. Измерение, формирование задания и управление в конце своей работы ставят метку с номером цикла.
+2. Защита проверяет, что все метки относятся к текущему циклу и стоят в правильном порядке.
+3. Защита вычисляет ответ из вопроса и меток. Без любой метки ответ получается неверным.
+4. Слой платы только передаёт вопрос и ответ. Сам он ответить не может.
+
+```
+ответ = вычислить(вопрос, метка измерения, метка задания, метка управления, метка защиты)
+```
+
+Индикация и связь метки не имеют. Если они зависли, следующий цикл не начнётся, и ответа не будет.
+
+### Если ответа нет
+
+- Аппаратура сбрасывает процессор. Затем контроллер восстанавливает управление, как описано в разделе «Восстановление после сброса».
 - Во время сброса и запуска процессора мост отключён без участия программы.
-- Если программа обнаружила собственную ошибку и не может продолжать, мост отключает слой платы.
+- Если программа обнаружила собственную ошибку и не может продолжать, слой платы отключает мост и начинает сброс.
+- Если процессор много раз подряд не запустился по одной причине, TLF35585 прекращает попытки. Следующую попытку она делает после выключения и включения зажигания. Это нужно проверить на новой плате.
 
 ## Энергонезависимая память
 
@@ -383,10 +421,10 @@
 
 | функция | вход | выход |
 |---|---|---|
-| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile` | `throttle_raw_1`, `throttle_raw_2`, `position_pct`, `position_valid`, `position_1_pct`, `position_2_pct`, `position_1_valid`, `position_2_valid`, `grip_pct`, `grip_valid`, `grip_1_pct`, `grip_2_pct`, `grip_1_valid`, `grip_2_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `profile_status` |
-| формирование задания | `grip_pct`, `grip_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level`, `fault_codes` | `setpoint_pct` |
-| управление | `throttle_raw_1`, `throttle_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `reaction_level` | `motor_voltage_v`, `bridge_off_request`, `mode`, `new_profile` |
-| защита | `position_pct`, `position_valid`, `position_1_pct`, `position_2_pct`, `position_1_valid`, `position_2_valid`, `grip_pct`, `grip_valid`, `grip_1_pct`, `grip_2_pct`, `grip_1_valid`, `grip_2_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `setpoint_pct`, `motor_voltage_v`, `bridge_off_request`, `mode`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `profile_status`, `start_kind`, `ignition_on` | `bridge_command`, `reaction_level`, `fault_codes`, `rpm_limit_request` |
+| измерение | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `position_pct`, `position_valid`, `position_1_pct`, `position_2_pct`, `position_1_valid`, `position_2_valid`, `grip_pct`, `grip_valid`, `grip_1_pct`, `grip_2_pct`, `grip_1_valid`, `grip_2_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `profile_status` |
+| формирование задания | `grip_pct`, `grip_valid`, `main_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level`, `fault_codes` | `setpoint_pct`, `flow_mark_2` |
+| управление | `throttle_raw_1`, `throttle_raw_2`, `setpoint_pct`, `position_pct`, `position_valid`, `supply_v`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `reaction_level` | `motor_voltage_v`, `bridge_off_request`, `mode`, `new_profile`, `flow_mark_3` |
+| защита | `position_pct`, `position_valid`, `position_1_pct`, `position_2_pct`, `position_1_valid`, `position_2_valid`, `grip_pct`, `grip_valid`, `grip_1_pct`, `grip_2_pct`, `grip_1_valid`, `grip_2_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `setpoint_pct`, `motor_voltage_v`, `bridge_off_request`, `mode`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `profile_status`, `start_kind`, `ignition_on`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `monitor_question` | `bridge_command`, `reaction_level`, `fault_codes`, `rpm_limit_request`, `monitor_answer` |
 | индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | сигнал лампы, сообщения, запись прогона |
 
 Показания `throttle_raw_1` и `throttle_raw_2` управление использует только в калибровке заслонки: физического паспорта ещё нет. В этом режиме признак датчика означает, что показание лежит в допустимом диапазоне.
@@ -426,7 +464,7 @@
 3. Подаёт на мост заданное напряжение или отключает мост, передаёт ЭБУ просьбу ограничить обороты.
 4. Читает и записывает энергонезависимую память.
 5. Сообщает время.
-6. Перезапускает watchdog.
+6. Передаёт защите вопрос аппаратного контроля и отправляет её ответ. На стенде перезапускает watchdog, если ответ верный.
 
 Для новой платы пишут новый слой с теми же функциями. Ядро не изменяют. Поэтому ядро одинаково на стенде, на мотоцикле и на компьютере.
 
