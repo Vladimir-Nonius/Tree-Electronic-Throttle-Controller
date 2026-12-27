@@ -8,7 +8,9 @@ mod gaps;
 mod grip_check;
 mod saved_state;
 mod start_check;
+mod start_supply;
 mod stop_probe;
+mod wake_up;
 
 const ENDS_1: SensorEnds = SensorEnds { closed_raw: 26_000, open_raw: 60_000 };
 const ENDS_2: SensorEnds = SensorEnds { closed_raw: 9_000, open_raw: 43_000 };
@@ -126,6 +128,12 @@ impl Bike {
         self.start(StartKind::Ignition);
     }
 
+    /// Включить зажигание и дождаться, пока датчики проснутся и начнётся стартовая проверка.
+    fn key_on_and_wake(&mut self) {
+        self.key_on();
+        self.wait(20, |bike| bike.last.mode == Mode::StartCheck);
+    }
+
     fn start(&mut self, kind: StartKind) {
         self.inputs.start_kind = kind;
         self.tick();
@@ -139,6 +147,7 @@ impl Bike {
             self.time_ms += 1;
             self.move_throttle(false, Mode::Off, 0.0);
         }
+        self.bridge_was_on = false;
         self.controller = Controller::new(keep_state.then_some(&state[..]));
         self.start(StartKind::Reset);
     }
@@ -170,6 +179,7 @@ impl Bike {
 
     fn move_throttle(&mut self, bridge_on: bool, mode: Mode, target: f32) {
         if self.jammed {
+            self.speed = 0.0;
             return;
         }
         if !(bridge_on && self.inputs.bridge_status == BridgeStatus::Ok) {
@@ -184,8 +194,14 @@ impl Bike {
             _ => ((target - self.last.position_pct.unwrap_or(0.0)) * 0.1).clamp(-2.0, 2.0),
         };
         let change = if self.reversed { -change } else { change };
-        self.throttle = (self.throttle + change).clamp(0.0, self.highest);
-        self.speed = change.min(0.0); // мост отключат: вверх заслонка не летит, пружина и трение против
+        // Мотор разгоняет заслонку не мгновенно, а при просадке сети он слабее. Число разгона назначено, не измерено.
+        let force = (self.inputs.supply_v / 13.0).clamp(0.0, 1.0);
+        self.speed += (change * force - self.speed).clamp(-0.15 * force, 0.15 * force);
+        let place = self.throttle + self.speed;
+        self.throttle = place.clamp(0.0, self.highest);
+        if self.throttle != place {
+            self.speed = 0.0; // упор
+        }
     }
 
     /// Заслонку закрывает одна пружина. Числа подобраны по записи калибровки 24.12.2026, расхождение не больше 5 % хода:
@@ -195,7 +211,7 @@ impl Bike {
         const FRICTION: f32 = 0.007;
         const BOUNCE: f32 = 0.5;
         self.speed -= SPRING + FRICTION * self.speed;
-        self.throttle += self.speed;
+        self.throttle = (self.throttle + self.speed).min(self.highest);
         if self.throttle <= 0.0 {
             self.throttle = 0.0;
             self.speed = if self.speed < -2.0 * SPRING { -BOUNCE * self.speed } else { 0.0 };
@@ -270,8 +286,8 @@ impl Dice {
 #[test]
 fn healthy_start_check() {
     let mut bike = Bike::parked();
-    bike.key_on();
-    assert_eq!((bike.last.mode, bike.last.bridge_command.is_on()), (Mode::StartCheck, true));
+    bike.key_on_and_wake();
+    assert!(bike.last.bridge_command.is_on());
     let mut highest = 0.0f32;
     let mut off_ms = 0;
     let mut check_ms = 1;
@@ -295,6 +311,7 @@ fn start_check_with_engine_running() {
         let mut bike = Bike::parked();
         (bike.inputs.engine_rpm, bike.inputs.ecu_age_ms) = (rpm, age);
         bike.key_on();
+        bike.wait(25, |bike| bike.last.mode == Mode::StartCheck);
         let mut highest = 0.0f32;
         while bike.last.mode == Mode::StartCheck {
             highest = highest.max(bike.throttle);
@@ -649,20 +666,6 @@ fn short_circuit_has_three_retries() {
     assert_eq!((bike.last.mode, bike.codes()), (Mode::Normal, vec![]));
 }
 
-/// STRT-14, код 44: при включении напряжение 5 В. Проверка ждёт и заканчивается, когда оно восстановилось.
-#[test]
-fn low_voltage_at_key_on() {
-    let mut bike = Bike::parked();
-    bike.inputs.supply_v = 5.0;
-    bike.key_on();
-    bike.run(3000);
-    assert_eq!((bike.last.mode, bike.last.bridge_command.is_on(), bike.codes()), (Mode::StartCheck, false, vec![44]));
-    bike.inputs.supply_v = 12.0;
-    let check = bike.wait(1200, |bike| bike.last.mode == Mode::Normal);
-    assert!(check < 1200);
-    assert_eq!(bike.codes(), vec![]);
-}
-
 /// Перегрев посреди стартовой проверки: она ждёт паузу и заканчивается успешно.
 #[test]
 fn overheat_during_check() {
@@ -966,7 +969,7 @@ fn every_code_can_be_triggered() {
         (41, codes_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Overheat)),
         (42, codes_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Short)),
         (43, shorts()),
-        (44, codes_after(20.0, 50, |bike| (bike.inputs.engine_rpm, bike.inputs.supply_v) = (0.0, 5.0))),
+        (44, codes_after(20.0, 10_050, |bike| (bike.inputs.engine_rpm, bike.inputs.supply_v) = (0.0, 5.0))),
         (46, codes_after(20.0, 1, |bike| bike.inputs.bridge_status = BridgeStatus::Undervoltage)),
         (47, codes_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Open)),
         (51, codes_at_start(|bike| bike.inputs.throttle_profile_status = ProfileStatus::Missing)),

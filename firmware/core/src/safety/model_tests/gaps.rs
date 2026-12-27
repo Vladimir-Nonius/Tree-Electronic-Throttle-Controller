@@ -19,22 +19,23 @@ fn below_setpoint_uses_lag_window() {
     assert_eq!((bike.last.reaction_level, bike.last.bridge_command.is_on()), (0, true));
 }
 
-/// Код 44: только при достоверных нулевых оборотах и достоверном напряжении меньше 6 В, дольше 10 мс.
+/// Код 44: только при достоверных нулевых оборотах и достоверном напряжении меньше 6 В, дольше 10 с. Мост не отключает.
 #[test]
 fn supply_too_low_needs_every_condition() {
-    // напряжение, обороты, возраст данных ЭБУ, запрещён ли мост
-    for (supply_v, rpm, age, off) in
+    // напряжение, обороты, возраст данных ЭБУ, есть ли код
+    for (supply_v, rpm, age, found) in
         [(5.9, 0.0, 0, true), (6.0, 0.0, 0, false), (2.9, 0.0, 0, false), (5.9, 1.0, 0, false), (5.9, 0.0, 501, false)]
     {
         let mut bike = Bike::riding_at(20.0);
         (bike.inputs.supply_v, bike.inputs.engine_rpm, bike.inputs.ecu_age_ms) = (supply_v, rpm, age);
-        bike.run(10);
-        assert!(bike.last.bridge_command.is_on());
+        bike.run(10_000);
+        assert!(!bike.codes().contains(&44));
         bike.tick();
-        assert_eq!((!bike.last.bridge_command.is_on(), bike.codes().contains(&44)), (off, off), "{supply_v} {rpm} {age}");
+        assert_eq!(bike.codes().contains(&44), found, "{supply_v} {rpm} {age}");
+        assert!(bike.last.bridge_command.is_on() && bike.last.reaction_level == 0);
         bike.inputs.supply_v = 12.0;
         bike.tick();
-        assert!(bike.last.bridge_command.is_on());
+        assert!(!bike.codes().contains(&44));
     }
 }
 

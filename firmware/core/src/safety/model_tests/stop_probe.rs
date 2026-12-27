@@ -47,15 +47,98 @@ fn probe_of_jammed_throttle_fails() {
     assert!(bike.codes().contains(&39));
 }
 
-/// Код 39: во время проверки датчик исправился, паспорту соответствуют оба. Кто ошибался, неизвестно.
+/// Датчик ошибся, и проверка на упоре началась. Посреди неё он исправился. Дождаться, пока мост включат или решат не включать.
+fn short_error(bike: &mut Bike, sensor: usize) {
+    bike.throttle_sensors[sensor] = Broken::Offset(20.0);
+    bike.wait(500, |bike| !bike.last.bridge_command.is_on());
+    assert!(bike.codes().contains(&38));
+    bike.run(100);
+    bike.throttle_sensors[sensor] = Broken::No;
+    bike.run(PROBE_MS);
+}
+
+/// Отпустить ручку и снова открыть.
+fn reopen(bike: &mut Bike, grip: f32) {
+    bike.grip = 0.0;
+    bike.run(200);
+    bike.grip = grip;
+    bike.run(300);
+}
+
+/// Решение 32, PROT-23: ошибка исчезла, на упоре исправны оба. Тягу возвращает водитель, предела 30 % нет, кодов нет.
+/// PROT-24: так три раза за поездку. Число случаев переживает сброс, четвёртый даёт код 39.
 #[test]
-fn probe_with_both_sensors_right_fails() {
+fn short_errors_do_not_limit_the_ride() {
+    for sensor in 0..2 {
+        let mut bike = Bike::riding_at(60.0);
+        for _ in 0..3 {
+            bike.grip = 0.0; // датчик показывает +20 %, поэтому расхождение больше задания
+            short_error(&mut bike, sensor);
+            bike.grip = 60.0;
+            assert_eq!((bike.last.bridge_command.is_on(), bike.codes()), (true, vec![]));
+            reopen(&mut bike, 60.0);
+            assert!((bike.throttle - 60.0).abs() < 1.0, "{}", bike.throttle);
+            bike.reset(true);
+            bike.run(300);
+        }
+        bike.grip = 0.0;
+        short_error(&mut bike, sensor);
+        assert_eq!((bike.last.bridge_command.is_on(), bike.last.reaction_level), (false, 4));
+        assert!(bike.codes().contains(&39));
+    }
+}
+
+/// PROT-23: ручку после проверки не отпускали. Коды сняты, но тяга сама не возвращается (SETP-08).
+#[test]
+fn thrust_waits_for_driver_after_short_error() {
     let mut bike = probe_started(0);
     bike.run(100);
     bike.throttle_sensors[0] = Broken::No;
-    bike.run(1000);
-    assert_eq!((bike.last.bridge_command.is_on(), bike.last.reaction_level), (false, 4));
-    assert!(bike.codes().contains(&39));
+    bike.run(2000);
+    assert_eq!((bike.codes(), bike.last.reaction_level, bike.throttle), (vec![], 0, 0.0));
+}
+
+/// PROT-23: датчики снова считаются согласованными. Небольшое расхождение после проверки не выбирает большее положение.
+/// А новое большое расхождение снова закрепляется через 50 мс.
+#[test]
+fn sensors_agree_again_after_short_error() {
+    let mut bike = Bike::riding();
+    short_error(&mut bike, 1);
+    bike.throttle_sensors[1] = Broken::Offset(1.5);
+    reopen(&mut bike, 40.0);
+    assert!((bike.throttle - 40.0).abs() < 0.1, "{}", bike.throttle);
+    assert_eq!(bike.codes(), vec![]);
+    bike.throttle_sensors[1] = Broken::Offset(-10.0);
+    let latched = bike.wait(100, |bike| bike.codes().contains(&22));
+    assert!((51..=53).contains(&latched), "{latched}");
+}
+
+/// PROT-23: датчик исправился в последние 3 мс проверки. Прежний счёт расхождения забыт, оно не закрепляется снова.
+#[test]
+fn late_recovery_is_forgiven() {
+    let mut bike = Bike::riding_at(40.0);
+    bike.throttle_sensors[1] = Broken::Offset(20.0);
+    bike.grip = 0.0;
+    bike.wait(500, |bike| !bike.last.bridge_command.is_on());
+    bike.run(PROBE_MS - 4);
+    bike.throttle_sensors[1] = Broken::Offset(1.5);
+    bike.run(4);
+    assert_eq!((bike.last.bridge_command.is_on(), bike.codes()), (true, vec![]));
+    reopen(&mut bike, 40.0);
+    assert!((bike.throttle - 40.0).abs() < 0.1, "{}", bike.throttle);
+    assert_eq!(bike.codes(), vec![]);
+}
+
+/// Код 31 подтвердили оба датчика, проверка на упоре его не снимает: предел 30 % остаётся.
+#[test]
+fn short_error_keeps_forced_closing_code() {
+    let mut bike = Bike::riding_at(80.0);
+    (bike.jammed, bike.grip) = (true, 0.0);
+    bike.wait(300, |bike| bike.codes().contains(&31));
+    bike.jammed = false;
+    bike.run(300);
+    short_error(&mut bike, 0);
+    assert_eq!((bike.codes(), bike.last.reaction_level), (vec![31], 1));
 }
 
 /// PROT-21, дыра испытателя: один датчик застыл внизу, затем исправный оборвался. Заслонка не открывается, код 39.

@@ -278,3 +278,76 @@ fn stop_probe() {
         assert!((bike.throttle - 20.0).abs() < 1.0, "{moment}");
     }
 }
+
+/// Сброс в любой момент проверки, на упоре исправны оба датчика. Коды сняты, тягу возвращает водитель, предела 30 % нет (PROT-23).
+#[test]
+fn stop_probe_with_both_sensors_good() {
+    for moment in 1..320 {
+        let mut bike = Bike::riding_at(40.0);
+        bike.throttle_sensors[0] = Broken::Stuck(60.0);
+        bike.wait(400, |bike| !bike.last.bridge_command.is_on());
+        bike.throttle_sensors[0] = Broken::No;
+        bike.run(moment);
+        bike.reset(true);
+        bike.run(400);
+        assert_eq!((bike.codes(), bike.throttle), (vec![], 0.0), "{moment}");
+        bike.throttle_sensors[1] = Broken::Offset(1.5); // в пределах допуска: датчики согласованы, верим основному
+        bike.grip = 0.0;
+        bike.run(100);
+        bike.grip = 60.0;
+        bike.run(300);
+        assert!((bike.throttle - 60.0).abs() < 0.1, "{moment} {}", bike.throttle);
+    }
+}
+
+/// PROT-25, повтор испытателя: замыкание просаживает питание, процессор сбрасывается раньше, чем увидит его.
+/// Каждое считается. Три включения, затем уровень 4.
+#[test]
+fn short_that_resets_the_processor_is_counted() {
+    let mut bike = Bike::riding_at(25.0);
+    let mut restarts = 0;
+    bike.inputs.bridge_status = BridgeStatus::Short;
+    bike.reset(true);
+    for _ in 0..10_000 {
+        bike.tick();
+        if bike.last.bridge_command.is_on() {
+            restarts += 1;
+            bike.inputs.bridge_status = BridgeStatus::Short;
+            bike.reset(true);
+        }
+    }
+    assert_eq!((restarts, bike.last.reaction_level), (3, 4));
+    assert!(bike.codes().contains(&43));
+}
+
+/// PROT-25: то же, но сохранённое состояние каждый раз теряется. Считать нечем, но пауза 500 мс действует.
+#[test]
+fn short_with_lost_state_still_waits() {
+    let mut bike = Bike::riding_at(25.0);
+    bike.inputs.bridge_status = BridgeStatus::Short;
+    bike.reset(false);
+    assert_eq!((bike.last.bridge_command.is_on(), bike.codes()), (false, vec![42, 61]));
+    assert_eq!(bike.wait(600, |bike| bike.last.bridge_command.is_on()), 500);
+}
+
+/// PROT-25: одно замыкание, а сбросов во время паузы много, и в последнем её цикле тоже. Замыкание одно.
+#[test]
+fn one_short_is_not_counted_twice() {
+    for moment in 495..=505 {
+        let mut bike = Bike::riding_at(25.0);
+        for _ in 0..3 {
+            bike.inputs.bridge_status = BridgeStatus::Short;
+            for _ in 0..4 {
+                bike.run(20);
+                bike.reset(true);
+            }
+            bike.run(moment - 84);
+            bike.reset(true);
+            bike.run(600);
+            assert_eq!((bike.last.bridge_command.is_on(), bike.last.reaction_level), (true, 0), "{moment}");
+        }
+        bike.inputs.bridge_status = BridgeStatus::Short;
+        bike.tick();
+        assert_eq!(bike.last.reaction_level, 4, "{moment}");
+    }
+}

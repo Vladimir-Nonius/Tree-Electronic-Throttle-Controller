@@ -7,7 +7,7 @@ fn reversed_motor_is_found_while_pressing() {
     let mut bike = Bike::parked();
     bike.throttle = 10.0; // мост ещё отключён: прижимая к упору, перепутанный мотор тянет заслонку от него
     bike.reversed = true;
-    bike.key_on();
+    bike.key_on_and_wake();
     bike.wait(10, |bike| bike.last.reaction_level == 4);
     assert_eq!(bike.codes(), vec![56]);
     assert!(bike.throttle < 20.0, "{}", bike.throttle);
@@ -18,12 +18,12 @@ fn reversed_motor_is_found_while_pressing() {
 fn three_tries_to_move() {
     let mut dead = Bike::parked();
     dead.jammed = true;
-    dead.key_on();
+    dead.key_on_and_wake();
     assert_eq!(dead.wait(500, |bike| bike.last.reaction_level == 4), 400);
 
     let mut freed = Bike::parked();
     freed.jammed = true;
-    freed.key_on();
+    freed.key_on_and_wake();
     freed.run(350);
     freed.jammed = false;
     freed.wait(1200, |bike| bike.last.mode == Mode::Normal);
@@ -47,7 +47,7 @@ fn incomplete_travel_is_limp() {
 #[test]
 fn whole_check_is_limited() {
     let mut bike = Bike::parked();
-    bike.key_on();
+    bike.key_on_and_wake();
     let mut working_ms = 1;
     while bike.last.mode == Mode::StartCheck {
         if bike.throttle > 50.0 && bike.bridge_was_on {
@@ -88,7 +88,7 @@ fn single_wrong_sensor_at_stop() {
 #[test]
 fn pressing_is_repeated_after_wait() {
     let mut bike = Bike::parked();
-    bike.key_on();
+    bike.key_on_and_wake();
     bike.run(50);
     bike.inputs.bridge_status = BridgeStatus::Overheat;
     bike.tick();

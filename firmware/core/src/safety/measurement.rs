@@ -6,7 +6,7 @@ use super::limits::*;
 use super::retained::{Reader, Writer};
 use super::{
     AxisProfile, AxisReading, GripZeroStatus, Inputs, Measured, Previous, ProfileStatus, Sensor, SensorEnds, StartKind,
-    engine_stopped, flow_mark,
+    StopProbeResult, engine_stopped, flow_mark,
 };
 
 /// Измерение и его память.
@@ -17,11 +17,15 @@ pub struct Measurement {
     grip_zero: GripZero,
     grip_check: GripCheck,
     supplies: SupplyCorrections,
+    /// Датчики проснулись, или ждать их больше не нужно.
+    sensors_ready: bool,
+    /// Сколько времени ждём.
+    waited_ms: u32,
     ignition_off_ms: u32,
 }
 
 impl Measurement {
-    /// Без сохранённого состояния: ноль ручки из паспорта (MEAS-25).
+    /// Без сохранённого состояния: ноль ручки из паспорта (MEAS-25). Датчики не ждём: питание у них не пропадало.
     pub fn blank() -> Self {
         Self {
             throttle: Axis::new(),
@@ -29,13 +33,15 @@ impl Measurement {
             grip_zero: GripZero::from_profile(),
             grip_check: GripCheck::new(),
             supplies: SupplyCorrections::new(),
+            sensors_ready: true,
+            waited_ms: 0,
             ignition_off_ms: 0,
         }
     }
 
-    /// Зажигание включили: датчикам верим снова, ноль ручки определяем заново (MEAS-06, MEAS-13).
+    /// Зажигание включили: датчики ждём, верим им снова, ноль ручки определяем заново (MEAS-06, MEAS-13, MEAS-32).
     fn new_ride() -> Self {
-        Self { grip_zero: GripZero::not_taken(), ..Self::blank() }
+        Self { grip_zero: GripZero::not_taken(), sensors_ready: false, ..Self::blank() }
     }
 
     /// Один цикл измерения.
@@ -46,17 +52,30 @@ impl Measurement {
         if let Some(sensor) = previous.start_check_result.faulty_sensor {
             self.throttle.exclude(sensor); // MEAS-18
         }
-        if let Some(sensor) = previous.probe_faulty_sensor {
-            self.throttle.exclude(sensor); // MEAS-29
+        match previous.stop_probe_result {
+            StopProbeResult::None => {}
+            StopProbeResult::Faulty(sensor) => self.throttle.exclude(sensor), // MEAS-29
+            StopProbeResult::BothGood => self.throttle.forget_disagreement(), // PROT-23
         }
         self.supplies.update(inputs);
-        let position = self.measure_throttle(inputs);
+        let throttle_positions = throttle_positions(inputs, &self.supplies);
+        let grip_positions = grip_positions(inputs, &self.supplies);
         let ecu_fresh = inputs.ecu_age_ms <= CAN_TIMEOUT_MS; // MEAS-16
         let engine_rpm_valid = ecu_fresh && inputs.engine_rpm.is_finite();
-        let grip = self.measure_grip(cycle, inputs, engine_stopped(inputs.engine_rpm, engine_rpm_valid));
+        if !self.sensors_ready {
+            let engine_turns = engine_rpm_valid && inputs.engine_rpm > 0.0; // MEAS-34
+            self.sensors_ready = engine_turns || self.sensors_woke_up(inputs, throttle_positions, grip_positions);
+        }
+        let (position, grip) = if self.sensors_ready {
+            let engine_stopped = engine_stopped(inputs.engine_rpm, engine_rpm_valid);
+            (self.throttle.step(throttle_positions, &THROTTLE_RULES), self.measure_grip(cycle, grip_positions, engine_stopped))
+        } else {
+            (AxisReading::default(), AxisReading::default())
+        };
         Measured {
             position,
             grip,
+            sensors_ready: self.sensors_ready,
             grip_zero_status: self.grip_zero.status(),
             throttle_supply_v: inputs.throttle_supply_v,
             grip_supply_1_v: inputs.grip_supply_1_v,
@@ -77,18 +96,20 @@ impl Measurement {
         }
     }
 
-    /// Положение заслонки по двум датчикам (MEAS-01, MEAS-04, MEAS-09, MEAS-28).
-    fn measure_throttle(&mut self, inputs: &Inputs) -> AxisReading {
-        let profile = &inputs.throttle_profile;
-        let position_1 = position_pct(inputs.throttle_raw_1, self.supplies.throttle, &profile.sensor_1);
-        let position_2 = position_pct(inputs.throttle_raw_2, self.supplies.throttle, &profile.sensor_2);
-        self.throttle.step(main_first(profile, position_1, position_2), &THROTTLE_RULES)
+    /// Зажигание только что включили, питание датчиков ещё растёт. Ждём, пока о каждом не станет ясно, верить ли ему
+    /// (MEAS-32, MEAS-33).
+    fn sensors_woke_up(&mut self, inputs: &Inputs, throttle: SensorPair, grip: SensorPair) -> bool {
+        self.waited_ms = self.waited_ms.saturating_add(1);
+        let throttle_supplies = SensorPair { main: Some(inputs.throttle_supply_v), backup: Some(inputs.throttle_supply_v) };
+        let throttle_ready = self.throttle.wake_up(throttle, throttle_supplies, self.waited_ms);
+        let grip_ready = self.grip.wake_up(grip, grip_supplies(inputs), self.waited_ms);
+        throttle_ready && grip_ready
     }
 
     /// Положение ручки по двум датчикам, от принятого нуля (MEAS-08, MEAS-13, MEAS-19, MEAS-28, MEAS-31).
-    fn measure_grip(&mut self, cycle: u32, inputs: &Inputs, engine_stopped: bool) -> AxisReading {
+    fn measure_grip(&mut self, cycle: u32, positions: SensorPair, engine_stopped: bool) -> AxisReading {
         let rules = if engine_stopped { &GRIP_RULES_ENGINE_STOPPED } else { &GRIP_RULES };
-        let from_profile = self.grip.step(grip_positions(inputs, &self.supplies), rules);
+        let from_profile = self.grip.step(positions, rules);
         self.grip_zero.update(&from_profile, self.grip.sensors_agree(&from_profile));
         let reading = self.grip_zero.apply(&from_profile);
         self.check_grip_sensors(cycle, &reading, engine_stopped);
@@ -118,10 +139,12 @@ impl Measurement {
         self.throttle.save(to);
         self.grip.save(to);
         self.grip_zero.save(to);
+        to.bool(self.sensors_ready);
         to.u32(self.ignition_off_ms);
     }
 
-    /// Восстановить после сброса (STRT-05). Проверку ручки водителем и поправки на питание начинаем заново.
+    /// Восстановить после сброса (STRT-05). Проверку ручки водителем, поправки на питание и неоконченное ожидание
+    /// датчиков начинаем заново.
     pub fn load(from: &mut Reader) -> Option<Self> {
         Some(Self {
             throttle: Axis::load(from)?,
@@ -129,6 +152,8 @@ impl Measurement {
             grip_zero: GripZero::load(from)?,
             grip_check: GripCheck::new(),
             supplies: SupplyCorrections::new(),
+            sensors_ready: from.bool()?,
+            waited_ms: 0,
             ignition_off_ms: from.u32()?,
         })
     }
@@ -171,12 +196,30 @@ impl SupplyCorrections {
     }
 }
 
+/// Питание датчика в пределах (MEAS-17, коды 14 и 24).
+pub fn sensor_supply_ok(sensor_supply_v: f32) -> bool {
+    (SENSOR_SUPPLY_MIN_V..=SENSOR_SUPPLY_MAX_V).contains(&sensor_supply_v)
+}
+
 /// Поправка на питание датчика. Вне пределов остаётся прежняя: на границе положение не прыгает (MEAS-02, MEAS-17).
 fn supply_correction(sensor_supply_v: f32, last: f32) -> f32 {
-    if (SENSOR_SUPPLY_MIN_V..=SENSOR_SUPPLY_MAX_V).contains(&sensor_supply_v) {
-        SENSOR_SUPPLY_NOMINAL_V / sensor_supply_v
-    } else {
-        last
+    if sensor_supply_ok(sensor_supply_v) { SENSOR_SUPPLY_NOMINAL_V / sensor_supply_v } else { last }
+}
+
+/// Положения заслонки по двум датчикам (MEAS-01).
+fn throttle_positions(inputs: &Inputs, supplies: &SupplyCorrections) -> SensorPair {
+    let profile = &inputs.throttle_profile;
+    let position_1 = position_pct(inputs.throttle_raw_1, supplies.throttle, &profile.sensor_1);
+    let position_2 = position_pct(inputs.throttle_raw_2, supplies.throttle, &profile.sensor_2);
+    main_first(profile, position_1, position_2)
+}
+
+/// Питание двух датчиков ручки, В. Без паспорта порядок датчиков не важен: положений всё равно нет.
+fn grip_supplies(inputs: &Inputs) -> SensorPair {
+    let (supply_1, supply_2) = (Some(inputs.grip_supply_1_v), Some(inputs.grip_supply_2_v));
+    match &inputs.grip_profile {
+        Some(profile) => main_first(profile, supply_1, supply_2),
+        None => SensorPair { main: supply_1, backup: supply_2 },
     }
 }
 
@@ -209,6 +252,38 @@ fn main_first(profile: &AxisProfile, position_1: Option<f32>, position_2: Option
     }
 }
 
+// ---------------------------------------------------------------- пробуждение датчика
+
+/// Сколько времени подряд исправны показание датчика и его питание (MEAS-32).
+#[derive(Clone, Copy, Debug)]
+struct Waking {
+    reading_ms: u32,
+    supply_ms: u32,
+    /// Датчик проснулся. Помеха, пока ждём остальных, этого не отменяет.
+    awake: bool,
+}
+
+impl Waking {
+    const fn new() -> Self {
+        Self { reading_ms: 0, supply_ms: 0, awake: false }
+    }
+
+    /// Верить ли датчику: таблица архитектуры «Ожидание датчиков» (MEAS-33). `None`: ещё неизвестно, ждём дальше.
+    fn update(&mut self, reading_ok: bool, supply_ok: bool, waited_ms: u32) -> Option<bool> {
+        self.reading_ms = if reading_ok { self.reading_ms.saturating_add(1) } else { 0 };
+        self.supply_ms = if supply_ok { self.supply_ms.saturating_add(1) } else { 0 };
+        let reading_good = self.reading_ms >= SENSOR_READY_TIME_MS;
+        self.awake |= reading_good && self.supply_ms >= SENSOR_READY_TIME_MS;
+        if self.awake || (reading_good && waited_ms >= SENSOR_READY_MAX_MS) {
+            Some(true) // во втором случае плохо только питание, о нём сообщит код 14 или 24
+        } else if self.supply_ms >= SENSOR_READY_MAX_MS {
+            Some(false)
+        } else {
+            None // аккумулятор сел: датчик не виноват
+        }
+    }
+}
+
 // ---------------------------------------------------------------- один датчик
 
 /// Достоверность одного датчика.
@@ -219,11 +294,19 @@ struct SensorState {
     invalid: FaultCounter,
     last_valid_pct: Option<f32>,
     cycles_since_valid: u32,
+    waking: Waking,
 }
 
 impl SensorState {
     const fn new() -> Self {
-        Self { excluded: false, invalid: FaultCounter::new(), last_valid_pct: None, cycles_since_valid: 0 }
+        Self { excluded: false, invalid: FaultCounter::new(), last_valid_pct: None, cycles_since_valid: 0, waking: Waking::new() }
+    }
+
+    /// Ясно ли уже, верить ли датчику. Если он так и не проснулся, не использовать его до выключения зажигания.
+    fn wake_up(&mut self, reading: Option<f32>, supply_v: Option<f32>, waited_ms: u32) -> bool {
+        let verdict = self.waking.update(reading.is_some(), supply_v.is_some_and(sensor_supply_ok), waited_ms);
+        self.excluded |= verdict == Some(false);
+        self.excluded || verdict.is_some()
     }
 
     /// Положение, если датчик достоверен в этом цикле. Время недостоверности считаем как защита (MEAS-06).
@@ -346,6 +429,18 @@ impl Axis {
             Sensor::Main => self.main.excluded = true,
             Sensor::Backup => self.backup.excluded = true,
         }
+    }
+
+    /// Ясно ли уже про оба датчика, верить ли им (MEAS-32, MEAS-33).
+    fn wake_up(&mut self, positions: SensorPair, supplies: SensorPair, waited_ms: u32) -> bool {
+        let main_known = self.main.wake_up(positions.main, supplies.main, waited_ms);
+        let backup_known = self.backup.wake_up(positions.backup, supplies.backup, waited_ms);
+        main_known && backup_known
+    }
+
+    /// На упоре исправны оба датчика: снова считать их согласованными (PROT-23).
+    fn forget_disagreement(&mut self) {
+        (self.mismatched, self.mismatch) = (false, FaultCounter::new());
     }
 
     /// Проверить датчики и выбрать положение оси (MEAS-05…MEAS-11).

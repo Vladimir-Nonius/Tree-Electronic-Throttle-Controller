@@ -3,9 +3,11 @@
 //! Мостом управление не распоряжается. Оно говорит, куда вести заслонку, или просит отключить мост.
 use super::faults::{Fault, MotionFault};
 use super::limits::*;
+use super::measurement::sensor_supply_ok;
 use super::retained::{Reader, Writer};
 use super::{
-    AxisReading, ControlOutput, Measured, Mode, Previous, ProfileStatus, Sensor, Setpoint, StartCheckResult, StartKind, flow_mark,
+    AxisReading, BridgeStatus, ControlOutput, Measured, Mode, Previous, ProfileStatus, Sensor, Setpoint, StartCheckResult,
+    StartKind, flow_mark,
 };
 
 /// Управление и его память.
@@ -28,10 +30,13 @@ impl Control {
         if measured.start_kind != StartKind::None {
             self.start(measured);
         }
-        self.mode = self.next_mode(measured, setpoint.setpoint_pct, previous);
-        let action = self.act(measured, setpoint.setpoint_pct, previous.bridge_off_ms);
+        if measured.sensors_ready {
+            self.mode = self.next_mode(measured, setpoint.setpoint_pct, previous);
+        }
+        let mode = if measured.sensors_ready { self.mode } else { Mode::Off }; // STRT-21
+        let action = self.act(mode, measured, setpoint.setpoint_pct, previous.bridge_off_ms);
         ControlOutput {
-            mode: self.mode,
+            mode,
             target_pct: action.target_pct,
             bridge_off_request: action.bridge_off_request,
             start_check_result: self.start_check.result,
@@ -78,8 +83,8 @@ impl Control {
     }
 
     /// Что делать в этом режиме (CTRL-09, CTRL-10, CTRL-12).
-    fn act(&mut self, measured: &Measured, setpoint_pct: f32, bridge_off_ms: u32) -> Action {
-        match self.mode {
+    fn act(&mut self, mode: Mode, measured: &Measured, setpoint_pct: f32, bridge_off_ms: u32) -> Action {
+        match mode {
             Mode::Off => Action::BRIDGE_OFF,
             Mode::StartCheck => self.start_check.step(measured, bridge_off_ms),
             Mode::Normal | Mode::ForcedClosing => Action::lead_to(setpoint_pct),
@@ -143,6 +148,8 @@ struct StartCheck {
     /// Время всей проверки без ожидания, мс.
     total_ms: u32,
     failed_tries: u32,
+    /// Напряжения не хватило, например водитель нажал стартер. Больше ни о чём не судим (STRT-22, STRT-23).
+    supply_dipped: bool,
     /// Положения в начале этапа.
     stage_start: AxisReading,
     /// Где заслонка стояла на упоре «закрыто» после этапа 1.
@@ -157,6 +164,7 @@ impl StartCheck {
             stage_ms: 0,
             total_ms: 0,
             failed_tries: 0,
+            supply_dipped: false,
             stage_start: AxisReading::default(),
             closed_pct: 0.0,
             result: StartCheckResult::default(),
@@ -169,6 +177,7 @@ impl StartCheck {
 
     /// Один цикл проверки.
     fn step(&mut self, measured: &Measured, bridge_off_ms: u32) -> Action {
+        self.supply_dipped |= supply_dipped(measured);
         if self.must_wait(bridge_off_ms) {
             self.repeat_after_wait();
             return Action::lead_to(0.0);
@@ -184,9 +193,9 @@ impl StartCheck {
         action
     }
 
-    /// Мост нужен, но отключён: ждём и время не считаем (STRT-07, STRT-14).
+    /// Мост нужен, но отключён: ждём и время не считаем (STRT-07, STRT-14). После просадки не ждём: двигателю нужен воздух.
     fn must_wait(&self, bridge_off_ms: u32) -> bool {
-        self.stage != Stage::SpringClose && bridge_off_ms > 0
+        self.stage != Stage::SpringClose && bridge_off_ms > 0 && !self.supply_dipped
     }
 
     /// Пока мост был отключён, пружина закрыла заслонку: прерванный этап начинаем заново.
@@ -214,6 +223,7 @@ impl StartCheck {
     fn run_stage(&mut self, measured: &Measured) {
         let engine_stopped = measured.engine_stopped();
         match self.stage {
+            Stage::Press | Stage::Try | Stage::Open | Stage::SpringClose if self.supply_dipped => self.go_to(Stage::Ready), // STRT-22
             Stage::Press => self.press(measured),
             Stage::Try | Stage::Open | Stage::SpringClose if !engine_stopped => self.go_to(Stage::Ready), // STRT-08, STRT-09
             Stage::Try => self.try_to_move(&measured.position),
@@ -303,10 +313,17 @@ impl StartCheck {
     /// Проверку прерывали слишком часто: срок вышел, она не закончена (STRT-07).
     fn stop_when_too_long(&mut self) {
         if self.total_ms >= START_CHECK_TIME_MS && !self.finished() {
-            self.result.travel_incomplete = true;
+            self.result.travel_incomplete |= !self.supply_dipped;
             self.go_to(Stage::Finished);
         }
     }
+}
+
+/// Напряжения не хватает мотору, самому мосту или датчикам заслонки: судить по их поведению нельзя (STRT-22).
+fn supply_dipped(measured: &Measured) -> bool {
+    (measured.supply_valid && measured.supply_v < START_SUPPLY_MIN_V)
+        || measured.bridge_status == BridgeStatus::Undervoltage
+        || !sensor_supply_ok(measured.throttle_supply_v)
 }
 
 /// Перемещение каждого датчика с начала этапа. `None`: датчик недостоверен сейчас или был недостоверен тогда.

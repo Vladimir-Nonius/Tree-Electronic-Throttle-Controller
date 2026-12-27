@@ -154,15 +154,10 @@ impl AxisReading {
         }
     }
 
-    /// Какой датчик неисправен, если заслонка на упоре «закрыто». Пропавший датчик упору не соответствует.
-    /// `None`: определить нельзя, соответствуют оба или ни один (PROT-20, PROT-21).
-    pub fn faulty_at_stop(&self) -> Option<Sensor> {
+    /// Заслонка на упоре «закрыто»: соответствуют ли паспорту основной и аварийный датчик. Пропавший не соответствует (PROT-20).
+    pub fn sensors_fit_stop(&self) -> (bool, bool) {
         let fits = |sensor: Option<f32>| sensor.is_some_and(|position| position.abs() <= limits::STOP_TOLERANCE_PCT);
-        match (fits(self.main_pct), fits(self.backup_pct)) {
-            (false, true) => Some(Sensor::Main),
-            (true, false) => Some(Sensor::Backup),
-            (true, true) | (false, false) => None,
-        }
+        (fits(self.main_pct), fits(self.backup_pct))
     }
 }
 
@@ -182,6 +177,8 @@ pub struct Measured {
     pub position: AxisReading,
     /// Ручка газа.
     pub grip: AxisReading,
+    /// Датчики проснулись после включения зажигания, или ждать их больше не нужно.
+    pub sensors_ready: bool,
     pub grip_zero_status: GripZeroStatus,
     pub throttle_supply_v: f32,
     pub grip_supply_1_v: f32,
@@ -237,6 +234,17 @@ pub enum Sensor {
     Backup,
 }
 
+/// Результат проверки датчиков заслонки на упоре в пути (PROT-22).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StopProbeResult {
+    #[default]
+    None,
+    /// Этот датчик ошибся. Действует до выключения зажигания.
+    Faulty(Sensor),
+    /// Ошибка исчезла, исправны оба. Действует один цикл (PROT-23).
+    BothGood,
+}
+
 /// Что нашла стартовая проверка. Причины, а не уровень реакции (STRT-11).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StartCheckResult {
@@ -270,8 +278,7 @@ pub struct Previous {
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
     pub start_check_result: StartCheckResult,
-    /// Датчик заслонки, который ошибся при проверке на упоре в пути (PROT-22).
-    pub probe_faulty_sensor: Option<Sensor>,
+    pub stop_probe_result: StopProbeResult,
 }
 
 impl Previous {
@@ -282,7 +289,7 @@ impl Previous {
             fault_codes: FaultCodes::default(),
             bridge_off_ms: protection::BRIDGE_OFF_LONG_MS,
             start_check_result: StartCheckResult::default(),
-            probe_faulty_sensor: None,
+            stop_probe_result: StopProbeResult::None,
         }
     }
 }
@@ -361,7 +368,7 @@ impl Controller {
             fault_codes: verdict.fault_codes,
             bridge_off_ms: verdict.bridge_off_ms,
             start_check_result: control.start_check_result,
-            probe_faulty_sensor: verdict.probe_faulty_sensor,
+            stop_probe_result: verdict.stop_probe_result,
         };
         Outputs {
             bridge_command: verdict.bridge_command,
@@ -408,7 +415,7 @@ impl Controller {
             fault_codes: protection.latched_codes(),
             bridge_off_ms: protection.bridge_off_ms(),
             start_check_result: StartCheckResult::default(),
-            probe_faulty_sensor: protection.probe_faulty_sensor(),
+            stop_probe_result: protection.stop_probe_result(),
         };
         Some(Self { cycle: 0, measurement, setpoint, control, protection, previous })
     }

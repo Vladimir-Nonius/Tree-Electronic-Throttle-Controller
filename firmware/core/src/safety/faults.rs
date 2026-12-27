@@ -219,7 +219,7 @@ pub const FAULT_TABLE: [FaultRow; FAULT_COUNT] = [
     row(41, Fault::Bridge(BridgeFault::Overheat), 0, 1, YES, YES, ALL, AtOnce),
     row(42, Fault::Bridge(BridgeFault::Short), 0, 0, NO, YES, NORMAL | FORCED | OPEN_LOOP | CAL_THROTTLE, AtOnce),
     row(43, Fault::Bridge(BridgeFault::TooManyShorts), 0, 4, YES, NO, ALL, Never),
-    row(44, Fault::Bridge(BridgeFault::SupplyTooLow), SENSOR_FAULT_TIME_MS, 0, NO, YES, START | NORMAL | FORCED | CAL_THROTTLE, AtOnce),
+    row(44, Fault::Bridge(BridgeFault::SupplyTooLow), SUPPLY_LOW_TIME_MS, 0, NO, NO, START | NORMAL | FORCED | CAL_THROTTLE, AtOnce),
     row(45, Fault::Bridge(BridgeFault::SupplyBelowRequest), SUPPLY_SHORT_TIME_MS, 1, NO, NO, NORMAL, AtOnce),
     row(46, Fault::Bridge(BridgeFault::Undervoltage), 0, 0, NO, NO, ALL, AtOnce),
     row(47, Fault::Bridge(BridgeFault::MotorOpen), SENSOR_FAULT_TIME_MS, 0, NO, NO, NORMAL | FORCED, AtOnce),
@@ -304,6 +304,13 @@ impl FaultCodes {
     /// Добавить код в набор (PROT-15).
     pub fn add(&mut self, code: u8) {
         self.0 |= bit(code);
+    }
+
+    /// Убрать неисправность из набора (PROT-23).
+    pub fn remove(&mut self, fault: Fault) {
+        for row in FAULT_TABLE.iter().filter(|row| row.fault == fault) {
+            self.0 &= !bit(row.code);
+        }
     }
 
     /// Есть ли в наборе эта неисправность.

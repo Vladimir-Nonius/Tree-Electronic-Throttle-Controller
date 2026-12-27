@@ -10,11 +10,11 @@ use super::faults::{
     MotionFault, ProgramFault, StartFault, ThrottleFault,
 };
 use super::limits::*;
-use super::measurement::differ;
+use super::measurement::{differ, sensor_supply_ok};
 use super::retained::{Reader, Writer};
 use super::{
     AxisReading, BridgeStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus, Sensor, Setpoint, StartKind,
-    flow_mark,
+    StopProbeResult, flow_mark,
 };
 
 /// Время отключения моста, когда настоящее неизвестно: заведомо «долго» (STRT-06).
@@ -64,8 +64,7 @@ pub struct Verdict {
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
     pub rpm_limit_request: bool,
-    /// Датчик заслонки, который ошибся при проверке на упоре в пути. Действует до выключения зажигания (PROT-22).
-    pub probe_faulty_sensor: Option<Sensor>,
+    pub stop_probe_result: StopProbeResult,
 }
 
 /// Защита и её память.
@@ -78,6 +77,8 @@ pub struct Protection {
     latched_codes: FaultCodes,
     bridge_off_ms: u32,
     bridge_was_on: bool,
+    /// Мост в этой поездке ещё не включали: его состояние осталось от прошлой (PROT-19).
+    old_bridge_status: bool,
 }
 
 impl Protection {
@@ -89,27 +90,35 @@ impl Protection {
             latched_codes: FaultCodes::default(),
             bridge_off_ms: BRIDGE_OFF_LONG_MS,
             bridge_was_on: false,
+            old_bridge_status: false,
         }
     }
 
     /// Один цикл защиты: обнаружить, решить, исполнить (PROT-01).
     pub fn step(&mut self, inputs: &ProtectionInputs) -> Verdict {
         if inputs.measured.start_kind == StartKind::Ignition {
-            *self = Self::blank(); // PROT-06, PROT-18
+            *self = Self { old_bridge_status: true, ..Self::blank() }; // PROT-06, PROT-18
         }
+        let reported_status = inputs.measured.bridge_status;
+        let bridge_status = if self.old_bridge_status { BridgeStatus::Ok } else { reported_status }; // PROT-19
+        let measured = Measured { bridge_status, ..*inputs.measured };
+        let inputs = &ProtectionInputs { measured: &measured, ..*inputs };
         self.observer.update(inputs, self.bridge_was_on, self.bridge_off_ms, self.latched_codes);
         let found = self.check_table(inputs);
+        if self.stop_probe_result() == StopProbeResult::BothGood {
+            self.forget_disagreement();
+        }
         let fault_codes = found.codes;
         let reaction_level = fault_codes.highest_level(); // PROT-05
-        let bridge_command = command_bridge(inputs, reaction_level, found.bridge_inhibited);
-        self.count_bridge_off(&bridge_command, bridge_status(inputs.measured));
+        let bridge_command = command_bridge(inputs, reported_status, reaction_level, found.bridge_inhibited);
+        self.count_bridge_off(&bridge_command, bridge_status);
         Verdict {
             bridge_command,
             reaction_level,
             fault_codes,
             bridge_off_ms: self.bridge_off_ms,
             rpm_limit_request: rpm_limit_request(reaction_level, inputs.control.mode),
-            probe_faulty_sensor: self.probe_faulty_sensor(),
+            stop_probe_result: self.stop_probe_result(),
         }
     }
 
@@ -133,11 +142,23 @@ impl Protection {
         found
     }
 
+    /// На упоре исправны оба датчика заслонки: снять коды 22 и 38 (PROT-23). Последний цикл проверки ещё идёт,
+    /// поэтому в этом цикле код 38 действует, а снят он будет в следующем.
+    fn forget_disagreement(&mut self) {
+        let disagree = Fault::Throttle(ThrottleFault::SensorsDisagree);
+        self.latched_codes.remove(disagree);
+        self.latched_codes.remove(Fault::Motion(MotionFault::StopProbeRunning));
+        for (_, counter) in FAULT_TABLE.iter().zip(&mut self.counters).filter(|(row, _)| row.fault == disagree) {
+            *counter = FaultCounter::new();
+        }
+    }
+
     /// Сколько времени мост отключён: нами или сам собой (PROT-17).
     fn count_bridge_off(&mut self, bridge: &BridgeCommand, status: BridgeStatus) {
         let drives = bridge.is_on() && status == BridgeStatus::Ok;
         self.bridge_off_ms = if drives { 0 } else { self.bridge_off_ms.saturating_add(1) };
         self.bridge_was_on = bridge.is_on();
+        self.old_bridge_status &= !bridge.is_on();
     }
 
     /// Закреплённый уровень (PROT-06).
@@ -153,8 +174,8 @@ impl Protection {
         self.bridge_off_ms
     }
 
-    pub fn probe_faulty_sensor(&self) -> Option<Sensor> {
-        self.observer.stop_probe.faulty_sensor
+    pub fn stop_probe_result(&self) -> StopProbeResult {
+        self.observer.stop_probe.result
     }
 
     /// Сохранить то, что нельзя определить заново (STRT-05).
@@ -165,6 +186,7 @@ impl Protection {
         self.latched_codes.save(to);
         to.u32(self.bridge_off_ms);
         self.observer.save(to);
+        to.bool(self.old_bridge_status);
     }
 
     /// Восстановить после сброса. Во время сброса мост был отключён, это время прибавляем (STRT-05, STRT-19).
@@ -179,6 +201,7 @@ impl Protection {
             bridge_off_ms: from.u32()?.saturating_add(RECOVERY_TIME_MAX_MS),
             observer: Observer::load(from)?,
             bridge_was_on: false,
+            old_bridge_status: from.bool()?,
         })
     }
 }
@@ -191,21 +214,23 @@ struct Found {
 }
 
 /// Шаг 3. Мост включён, только если выполнены все условия (PROT-07, PROT-08). Другого места, где мост включают, нет.
-fn command_bridge(inputs: &ProtectionInputs, reaction_level: u8, bridge_inhibited: bool) -> BridgeCommand {
+///
+/// `reported_status`: что мост говорит сейчас. Если он отключил себя ещё в прошлой поездке, его нужно включить снова.
+fn command_bridge(
+    inputs: &ProtectionInputs,
+    reported_status: BridgeStatus,
+    reaction_level: u8,
+    bridge_inhibited: bool,
+) -> BridgeCommand {
     let target_pct = inputs.control.target_pct;
     let allowed = reaction_level < 4 && !bridge_inhibited && target_pct.is_finite() && !inputs.control.bridge_off_request;
-    let switched_itself_off = matches!(inputs.measured.bridge_status, BridgeStatus::Overheat | BridgeStatus::Short);
+    let switched_itself_off = matches!(reported_status, BridgeStatus::Overheat | BridgeStatus::Short);
     BridgeCommand { target_pct: allowed.then_some(target_pct), restart: allowed && switched_itself_off }
 }
 
 /// Просьба ограничить обороты: при уровне 4 сразу, при уровне 3 после закрытия заслонки (PROT-13, PROT-14).
 fn rpm_limit_request(reaction_level: u8, mode: Mode) -> bool {
     reaction_level >= 4 || (reaction_level == 3 && mode == Mode::Off)
-}
-
-/// Состояние моста. В цикле включения зажигания оно осталось от прошлой поездки, его не учитываем (PROT-19).
-fn bridge_status(measured: &Measured) -> BridgeStatus {
-    if measured.start_kind == StartKind::Ignition { BridgeStatus::Ok } else { measured.bridge_status }
 }
 
 // ---------------------------------------------------------------- шаг 1: условия строк
@@ -242,7 +267,7 @@ impl Observer {
         let bridge_drives = bridge_off_ms == 0;
         self.small_swings.update(inputs, bridge_drives);
         self.large_swings.update(inputs, bridge_drives);
-        self.retry.update(bridge_status(measured), bridge_was_on);
+        self.retry.update(measured.bridge_status, bridge_was_on || measured.start_kind == StartKind::Reset);
         if follows_setpoint(inputs.control.mode) {
             let disagree_too_open = self.disagree_too_open(&measured.position);
             self.stop_probe.update(&measured.position, disagree_too_open, only_doubtful_sensor_left(latched_codes));
@@ -306,7 +331,7 @@ impl Observer {
             ThrottleFault::OneSensorLost => one_sensor_lost(position),
             ThrottleFault::SensorsDisagree => differ(position.main_pct, position.backup_pct, MISMATCH_SLOW_PCT),
             ThrottleFault::BothSensorsLost => both_sensors_lost(position),
-            ThrottleFault::SupplyOutOfRange => sensor_supply_bad(inputs.measured.throttle_supply_v),
+            ThrottleFault::SupplyOutOfRange => !sensor_supply_ok(inputs.measured.throttle_supply_v),
             ThrottleFault::WrongAtStop => inputs.control.start_check_result.faulty_sensor.is_some(),
             ThrottleFault::OnlySensorStuck => {
                 one_sensor_lost(position) && position.every_valid_sensor(|pct| self.too_closed(pct, SINGLE_STUCK_PCT))
@@ -322,8 +347,8 @@ impl Observer {
             BridgeFault::TooManyShorts => self.retry.shorts > BRIDGE_RETRY_MAX,
             BridgeFault::SupplyTooLow => measured.engine_stopped() && measured.supply_valid && measured.supply_v < SUPPLY_MIN_V,
             BridgeFault::SupplyBelowRequest => false, // регулятора ещё нет
-            BridgeFault::Undervoltage => bridge_status(measured) == BridgeStatus::Undervoltage,
-            BridgeFault::MotorOpen => bridge_status(measured) == BridgeStatus::Open,
+            BridgeFault::Undervoltage => measured.bridge_status == BridgeStatus::Undervoltage,
+            BridgeFault::MotorOpen => measured.bridge_status == BridgeStatus::Open,
         }
     }
 
@@ -351,7 +376,7 @@ fn grip_condition(fault: GripFault, measured: &Measured) -> bool {
         GripFault::OneSensorLost => one_sensor_lost(grip),
         GripFault::SensorsDisagree => differ(grip.main_pct, grip.backup_pct, GRIP_MISMATCH_PCT),
         GripFault::BothSensorsLost => both_sensors_lost(grip) && measured.grip_profile_status != ProfileStatus::BothCopiesDamaged,
-        GripFault::SupplyOutOfRange => sensor_supply_bad(measured.grip_supply_1_v) || sensor_supply_bad(measured.grip_supply_2_v),
+        GripFault::SupplyOutOfRange => !sensor_supply_ok(measured.grip_supply_1_v) || !sensor_supply_ok(measured.grip_supply_2_v),
         GripFault::OpenAtStart => measured.grip_zero_status == GripZeroStatus::WaitingRelease,
     }
 }
@@ -366,7 +391,7 @@ fn start_condition(fault: StartFault, inputs: &ProtectionInputs) -> bool {
         StartFault::GripProfileLost => measured.grip_profile_status == ProfileStatus::BothCopiesDamaged,
         StartFault::TravelOrStops => check.travel_incomplete || check.stops_shifted,
         StartFault::MotorFailed => {
-            check.motor_failed || matches!(bridge_status(measured), BridgeStatus::Short | BridgeStatus::Open)
+            check.motor_failed || matches!(measured.bridge_status, BridgeStatus::Short | BridgeStatus::Open)
         }
         StartFault::SpringSlow => check.spring_slow,
     }
@@ -411,11 +436,6 @@ fn one_sensor_lost(axis: &AxisReading) -> bool {
 /// Недостоверны оба датчика оси (коды 13, 23).
 fn both_sensors_lost(axis: &AxisReading) -> bool {
     axis.main_pct.is_none() && axis.backup_pct.is_none()
-}
-
-/// Питание датчика вне пределов (коды 14, 24).
-fn sensor_supply_bad(supply_v: f32) -> bool {
-    !(SENSOR_SUPPLY_MIN_V..=SENSOR_SUPPLY_MAX_V).contains(&supply_v)
 }
 
 /// Хотя бы один паспорт в этом состоянии (коды 51, 52).
@@ -580,11 +600,13 @@ impl BridgeRetry {
     }
 
     /// Мост держит своё состояние, пока его не включат снова. Поэтому новым отключением считаем только то,
-    /// которое случилось при включённом мосте.
+    /// которое случилось при включённом мосте. Сброс процессора мог случиться от самого замыкания, тогда до сброса
+    /// его не видели. Если пауза ещё идёт, это прежнее замыкание (PROT-25).
     fn update(&mut self, status: BridgeStatus, bridge_was_on: bool) {
+        let already_known = self.pause_left_ms > 0;
         self.pause_left_ms = self.pause_left_ms.saturating_sub(1);
         let switched_itself_off = matches!(status, BridgeStatus::Overheat | BridgeStatus::Short);
-        if !(bridge_was_on && switched_itself_off) {
+        if already_known || !(bridge_was_on && switched_itself_off) {
             return;
         }
         self.pause_left_ms = BRIDGE_RETRY_PAUSE_MS;
@@ -628,15 +650,17 @@ struct StopProbe {
     too_open: FaultCounter,
     /// Который цикл проверки идёт. Ноль: проверки нет.
     running_ms: u32,
-    /// Кто ошибся. Датчик исключён до выключения зажигания, поэтому второй проверки не бывает.
-    faulty_sensor: Option<Sensor>,
-    /// Найти неисправный датчик не удалось (код 39).
+    /// Ошибившийся датчик исключён до выключения зажигания, поэтому после него второй проверки не бывает.
+    result: StopProbeResult,
+    /// Сколько раз за поездку на упоре были исправны оба датчика (PROT-24).
+    both_good_count: u32,
+    /// На упоре не исправен ни один датчик, или исправны оба слишком часто (код 39).
     failed: bool,
 }
 
 impl StopProbe {
     const fn new() -> Self {
-        Self { too_open: FaultCounter::new(), running_ms: 0, faulty_sensor: None, failed: false }
+        Self { too_open: FaultCounter::new(), running_ms: 0, result: StopProbeResult::None, both_good_count: 0, failed: false }
     }
 
     fn running(&self) -> bool {
@@ -646,8 +670,8 @@ impl StopProbe {
     fn update(&mut self, position: &AxisReading, disagree_too_open: bool, only_doubtful_left: bool) {
         let too_long = self.too_open.update(disagree_too_open, OVERSHOOT_OFF_TIME_MS, Decay::AtOnce);
         if self.running_ms >= STOP_PROBE_TIME_MS {
-            self.running_ms = 0;
-        } else if self.running() || (self.faulty_sensor.is_none() && (too_long || only_doubtful_left)) {
+            self.finish();
+        } else if self.running() || (self.result == StopProbeResult::None && (too_long || only_doubtful_left)) {
             self.running_ms = self.running_ms.saturating_add(1);
         }
         if self.running_ms == STOP_PROBE_TIME_MS {
@@ -658,29 +682,49 @@ impl StopProbe {
     /// Последний цикл проверки: заслонка уже не отскакивает от упора, а мост ещё отключён (PROT-20).
     /// В следующем цикле измерение уже не верит неисправному датчику, и предел тяги берут по исправному (PROT-22).
     fn compare_with_stop(&mut self, position: &AxisReading) {
-        self.faulty_sensor = position.faulty_at_stop();
-        self.failed = self.faulty_sensor.is_none();
+        match position.sensors_fit_stop() {
+            (false, true) => self.result = StopProbeResult::Faulty(Sensor::Main),
+            (true, false) => self.result = StopProbeResult::Faulty(Sensor::Backup),
+            (false, false) => self.failed = true,
+            (true, true) => {
+                self.both_good_count = self.both_good_count.saturating_add(1);
+                self.failed = self.both_good_count > STOP_PROBE_MAX;
+                self.result = if self.failed { StopProbeResult::None } else { StopProbeResult::BothGood };
+            }
+        }
+    }
+
+    /// Мост снова включают. «Исправны оба» измерение уже учло: новое расхождение начнёт новую проверку.
+    fn finish(&mut self) {
+        self.running_ms = 0;
+        if self.result == StopProbeResult::BothGood {
+            self.result = StopProbeResult::None;
+        }
     }
 
     fn save(&self, to: &mut Writer) {
         self.too_open.save(to);
         to.u32(self.running_ms);
-        to.u8(match self.faulty_sensor {
-            None => 0,
-            Some(Sensor::Main) => 1,
-            Some(Sensor::Backup) => 2,
+        to.u8(match self.result {
+            StopProbeResult::None => 0,
+            StopProbeResult::Faulty(Sensor::Main) => 1,
+            StopProbeResult::Faulty(Sensor::Backup) => 2,
+            StopProbeResult::BothGood => 3,
         });
+        to.u32(self.both_good_count);
     }
 
     fn load(from: &mut Reader) -> Option<Self> {
         Some(Self {
             too_open: FaultCounter::load(from)?,
             running_ms: from.u32()?,
-            faulty_sensor: match from.u8()? {
-                1 => Some(Sensor::Main),
-                2 => Some(Sensor::Backup),
-                _ => None,
+            result: match from.u8()? {
+                1 => StopProbeResult::Faulty(Sensor::Main),
+                2 => StopProbeResult::Faulty(Sensor::Backup),
+                3 => StopProbeResult::BothGood,
+                _ => StopProbeResult::None,
             },
+            both_good_count: from.u32()?,
             failed: false,
         })
     }
