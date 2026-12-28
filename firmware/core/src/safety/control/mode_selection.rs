@@ -88,10 +88,10 @@ impl ModeSelection {
 
     /// Условие принудительного закрытия (CTRL-09). Начинают, как защита в коде 31, от наибольшего недавнего задания:
     /// исправная заслонка всегда немного отстаёт. Продолжают почти до самого задания, иначе режимы сменялись бы каждый цикл.
-    fn must_force_closing(&self, position: &AxisReading, codes: FaultCodes, situation: &Situation) -> bool {
+    fn must_force_closing(&self, position: &AxisReading, fault_codes: FaultCodes, situation: &Situation) -> bool {
         let limit_pct = if self.last_mode == Mode::ForcedClosing {
             situation.setpoint_pct + STOP_TOLERANCE_PCT
-        } else if codes.has(Fault::Motion(MotionFault::OpenTooFar)) {
+        } else if fault_codes.has(Fault::Motion(MotionFault::OpenTooFar)) {
             situation.setpoint_lag_max_pct + OVERSHOOT_PCT
         } else {
             return false;

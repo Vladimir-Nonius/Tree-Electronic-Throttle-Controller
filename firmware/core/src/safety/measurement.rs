@@ -305,8 +305,8 @@ impl SensorState {
     }
 
     /// Ясно ли уже, верить ли датчику. Если он так и не проснулся, не использовать его до выключения зажигания.
-    fn wake_up(&mut self, reading: Option<f32>, supply_v: Option<f32>, waited_ms: u32) -> bool {
-        let verdict = self.waking.update(reading.is_some(), supply_v.is_some_and(sensor_supply_ok), waited_ms);
+    fn wake_up(&mut self, reading: Option<f32>, sensor_supply_v: Option<f32>, waited_ms: u32) -> bool {
+        let verdict = self.waking.update(reading.is_some(), sensor_supply_v.is_some_and(sensor_supply_ok), waited_ms);
         self.excluded |= verdict == Some(false);
         self.excluded || verdict.is_some()
     }

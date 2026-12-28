@@ -37,13 +37,13 @@ impl SetpointGenerator {
             level_limit: LevelLimit { limit_pct: None, last_level: 0 },
             bridge_limit: BridgeLimit::new(None),
             ecu_floor: EcuFloor::new(),
-            crawl: Crawl { grip_never_valid: false, position_pct: 0.0 },
+            crawl: Crawl { grip_never_valid: false, crawl_setpoint_pct: 0.0 },
         }
     }
 
     /// Зажигание включили: достоверной ручки в этой поездке ещё не было (SETP-13).
     fn new_ride() -> Self {
-        Self { crawl: Crawl { grip_never_valid: true, position_pct: 0.0 }, ..Self::blank() }
+        Self { crawl: Crawl { grip_never_valid: true, crawl_setpoint_pct: 0.0 }, ..Self::blank() }
     }
 
     /// Один цикл формирования задания (SETP-01).
@@ -92,7 +92,7 @@ impl SetpointGenerator {
         to.optional_f32(self.bridge_limit.limit_pct);
         self.ecu_floor.save(to);
         to.bool(self.crawl.grip_never_valid);
-        to.f32(self.crawl.position_pct);
+        to.f32(self.crawl.crawl_setpoint_pct);
     }
 
     /// Восстановить после сброса (STRT-05).
@@ -103,7 +103,7 @@ impl SetpointGenerator {
             level_limit: LevelLimit { limit_pct: from.optional_f32()?, last_level: from.u8()? },
             bridge_limit: BridgeLimit::new(from.optional_f32()?),
             ecu_floor: EcuFloor::load(from)?,
-            crawl: Crawl { grip_never_valid: from.bool()?, position_pct: from.f32()? },
+            crawl: Crawl { grip_never_valid: from.bool()?, crawl_setpoint_pct: from.f32()? },
         })
     }
 }
@@ -119,13 +119,13 @@ struct LevelLimit {
 }
 
 impl LevelLimit {
-    fn update(&mut self, level: u8, setpoint_pct: f32, main_request_pct: f32) -> Option<f32> {
-        self.limit_pct = match level {
+    fn update(&mut self, reaction_level: u8, setpoint_pct: f32, main_request_pct: f32) -> Option<f32> {
+        self.limit_pct = match reaction_level {
             0 => self.keep_until_request_drops(main_request_pct),
             1 => Some(self.limp(setpoint_pct)),
             _ => Some(self.controlled_closing(setpoint_pct)),
         };
-        self.last_level = level;
+        self.last_level = reaction_level;
         self.limit_pct
     }
 
@@ -245,7 +245,7 @@ impl EcuFloor {
 #[derive(Clone, Copy, Debug)]
 struct Crawl {
     grip_never_valid: bool,
-    position_pct: f32,
+    crawl_setpoint_pct: f32,
 }
 
 impl Crawl {
@@ -253,13 +253,13 @@ impl Crawl {
     /// `None`: ползучий режим не начат.
     fn update(&mut self, measured: &Measured) -> Option<f32> {
         if measured.grip.valid {
-            *self = Self { grip_never_valid: false, position_pct: 0.0 };
+            *self = Self { grip_never_valid: false, crawl_setpoint_pct: 0.0 };
         }
         let engine_running = measured.engine_rpm_valid && measured.engine_rpm > ENGINE_RUNNING_RPM;
         if self.grip_never_valid && engine_running {
-            self.position_pct = (self.position_pct + CRAWL_STEP_PCT).min(CRAWL_POSITION_PCT);
+            self.crawl_setpoint_pct = (self.crawl_setpoint_pct + CRAWL_STEP_PCT).min(CRAWL_POSITION_PCT);
         }
-        (self.position_pct > 0.0).then_some(self.position_pct)
+        (self.crawl_setpoint_pct > 0.0).then_some(self.crawl_setpoint_pct)
     }
 }
 

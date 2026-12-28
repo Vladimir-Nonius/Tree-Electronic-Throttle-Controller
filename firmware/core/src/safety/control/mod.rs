@@ -75,12 +75,13 @@ impl Control {
             open_loop_time_is_up: self.open_loop.time_is_up(),
         };
         let mode = self.mode_selection.choose(measured, previous, &situation);
-        let request_v = self.run(mode, measured, setpoint.setpoint_pct, &common, previous.bridge_off_ms);
+        let motor_voltage_request_v = self.run(mode, measured, setpoint.setpoint_pct, &common, previous.bridge_off_ms);
         ControlOutput {
             mode,
-            motor_voltage_request_v: request_v.unwrap_or(0.0),
-            motor_voltage_v: request_v.map_or(0.0, |request_v| common.limit_voltage(request_v)),
-            bridge_off_request: request_v.is_none(), // CTRL-12
+            motor_voltage_request_v: motor_voltage_request_v.unwrap_or(0.0),
+            motor_voltage_v: motor_voltage_request_v
+                .map_or(0.0, |motor_voltage_request_v| common.limit_voltage(motor_voltage_request_v)),
+            bridge_off_request: motor_voltage_request_v.is_none(), // CTRL-12
             start_check_result: self.start_check.result,
             gain_at_limit: self.controller.as_ref().is_some_and(PositionController::gain_at_limit),
             flow_mark_3: flow_mark(cycle, 3),
@@ -223,8 +224,12 @@ impl CommonValues {
 
     /// Ограничить напряжение: мост получает только его. Не число границей не заменяют, иначе вместо ошибки мост получил бы
     /// полное напряжение, а защита её не увидела бы (CTRL-04, CTRL-22).
-    fn limit_voltage(&self, request_v: f32) -> f32 {
-        if request_v.is_finite() { limit(request_v, self.motor_voltage_min_v, self.motor_voltage_max_v) } else { f32::NAN }
+    fn limit_voltage(&self, motor_voltage_request_v: f32) -> f32 {
+        if motor_voltage_request_v.is_finite() {
+            limit(motor_voltage_request_v, self.motor_voltage_min_v, self.motor_voltage_max_v)
+        } else {
+            f32::NAN
+        }
     }
 }
 

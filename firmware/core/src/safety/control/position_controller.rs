@@ -28,9 +28,8 @@ pub struct PositionControllerInputs {
     pub motor_voltage_max_v: f32,
 }
 
-/// Состояние регулятора, `position_controller_state`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
+enum PositionControllerState {
     /// Задание движется: ведём заслонку непрерывно.
     Tracking,
     /// Задание неподвижно: исправляем ошибку короткими импульсами.
@@ -100,11 +99,11 @@ impl PositionController {
             self.start_again(inputs.position_pct);
         }
         let setpoint = self.smooth_setpoint(profile, inputs);
-        let error = self.position_error(&setpoint, inputs);
+        let position_error = self.position_error(&setpoint, inputs);
         let state = self.travel.choose_state(&setpoint, inputs.position_pct, profile.rest_pct);
-        let friction_share = self.friction.overcome(state, self.travel.travel_direction, &setpoint, &error, inputs);
-        let voltage = self.motor_voltage(profile, state, &setpoint, &error, friction_share, inputs);
-        self.adapt_motor_gain(profile, &setpoint, &error, friction_share, &voltage, inputs);
+        let friction_share = self.friction.overcome(state, self.travel.travel_direction, &setpoint, &position_error, inputs);
+        let voltage = self.motor_voltage(profile, state, &setpoint, &position_error, friction_share, inputs);
+        self.adapt_motor_gain(profile, &setpoint, &position_error, friction_share, &voltage, inputs);
         voltage.motor_voltage_request_v
     }
 
@@ -138,13 +137,13 @@ impl PositionController {
     fn motor_voltage(
         &mut self,
         profile: &ThrottleProfile,
-        state: State,
+        state: PositionControllerState,
         setpoint: &SmoothSetpoint,
-        error: &PositionError,
+        position_error: &PositionError,
         friction_share: f32,
         inputs: &PositionControllerInputs,
     ) -> Voltage {
-        let at_stop = state == State::AtStop;
+        let at_stop = state == PositionControllerState::AtStop;
         self.spring_comp_v = if at_stop {
             self.spring_comp_v - limit(self.spring_comp_v, -CLOSED_DECAY_V, CLOSED_DECAY_V)
         } else {
@@ -156,8 +155,11 @@ impl PositionController {
             + profile.viscosity * setpoint.rate_pct_s
             + self.spring_comp_v
             + cogging_comp_v;
-        let correction_v =
-            if at_stop { 0.0 } else { profile.friction_at(setpoint.filt_pct) * friction_share + self.position_gain * error.pct };
+        let correction_v = if at_stop {
+            0.0
+        } else {
+            profile.friction_at(setpoint.filt_pct) * friction_share + self.position_gain * position_error.pct
+        };
         let motor_voltage_request_v =
             self.motor_gain * (motion_voltage_v + correction_v) + profile.back_emf * setpoint.rate_pct_s;
         Voltage { motion_voltage_v, motor_voltage_request_v }
@@ -176,7 +178,7 @@ impl PositionController {
         &mut self,
         profile: &ThrottleProfile,
         setpoint: &SmoothSetpoint,
-        error: &PositionError,
+        position_error: &PositionError,
         friction_share: f32,
         voltage: &Voltage,
         inputs: &PositionControllerInputs,
@@ -188,13 +190,13 @@ impl PositionController {
         let within_limits = (inputs.motor_voltage_min_v..=inputs.motor_voltage_max_v).contains(&voltage.motor_voltage_request_v);
         let moves = setpoint.rate_pct_s.abs() > ADAPT_SPEED_MIN;
         let far_from_stops = setpoint.filt_pct > ADAPT_POS_MIN && setpoint.filt_pct < ADAPT_POS_MAX;
-        if !(steady && within_limits && moves && far_from_stops && error.pct.abs() < ADAPT_ERROR_MAX) {
+        if !(steady && within_limits && moves && far_from_stops && position_error.pct.abs() < ADAPT_ERROR_MAX) {
             return;
         }
         let friction_v = profile.friction_at(setpoint.filt_pct);
         let direction = sign(setpoint.rate_pct_s);
         let expected_v = voltage.motion_voltage_v + friction_v * direction;
-        let added_v = self.motor_gain * (friction_v * (friction_share - direction) + self.position_gain * error.pct);
+        let added_v = self.motor_gain * (friction_v * (friction_share - direction) + self.position_gain * position_error.pct);
         let weight = expected_v / (expected_v * expected_v + ADAPT_VOLTAGE_V * ADAPT_VOLTAGE_V);
         let gain = self.motor_gain + CYCLE_S / ADAPT_TIME_S * added_v * weight;
         self.motor_gain = limit(gain, MOTOR_GAIN_MIN, MOTOR_GAIN_MAX);
@@ -346,18 +348,18 @@ impl Travel {
     }
 
     /// Шаг 3. Выбрать состояние: задание движется, стоит или заслонка на упоре.
-    fn choose_state(&mut self, setpoint: &SmoothSetpoint, position_pct: f32, rest_pct: f32) -> State {
+    fn choose_state(&mut self, setpoint: &SmoothSetpoint, position_pct: f32, rest_pct: f32) -> PositionControllerState {
         if self.travel_direction == 0.0 {
             self.look_for_start(setpoint);
         } else {
             self.look_for_turn_or_stop(setpoint);
         }
         if self.travel_direction != 0.0 {
-            State::Tracking
+            PositionControllerState::Tracking
         } else if setpoint.filt_pct <= rest_pct + CLOSED_ZONE_PCT && position_pct <= rest_pct + CLOSED_RELEASE_PCT {
-            State::AtStop
+            PositionControllerState::AtStop
         } else {
-            State::ImpulsePositioning
+            PositionControllerState::ImpulsePositioning
         }
     }
 
@@ -391,8 +393,8 @@ impl Travel {
     }
 
     /// Движение началось или повернуло: медленные циклы считают с нуля.
-    fn go(&mut self, direction: f32, setpoint_pct: f32) {
-        *self = Self { travel_direction: direction, setpoint_anchor_pct: setpoint_pct, slow_cycles: 0 };
+    fn go(&mut self, direction: f32, setpoint_filt_pct: f32) {
+        *self = Self { travel_direction: direction, setpoint_anchor_pct: setpoint_filt_pct, slow_cycles: 0 };
     }
 }
 
@@ -402,7 +404,7 @@ impl Travel {
 #[derive(Clone, Copy, Debug)]
 struct Friction {
     /// Состояние в прошлом цикле.
-    last_state: State,
+    last_state: PositionControllerState,
     /// v_slow: сглаженная скорость заслонки.
     velocity_avg_pct_s: f32,
     /// vd_slow: сглаженная скорость r_d.
@@ -423,7 +425,7 @@ impl Friction {
     fn new(profile: &ThrottleProfile, motor_delay_ms: f32) -> Self {
         let coast_ms = profile.coast_ms.map_or(COAST_DEFAULT_MS, |measured| measured.min(COAST_MAX_MS));
         Self {
-            last_state: State::ImpulsePositioning,
+            last_state: PositionControllerState::ImpulsePositioning,
             velocity_avg_pct_s: 0.0,
             setpoint_rate_avg_pct_s: 0.0,
             integral_share: 0.0,
@@ -436,7 +438,7 @@ impl Friction {
     }
 
     fn start_again(&mut self, position_pct: f32) {
-        self.last_state = State::ImpulsePositioning;
+        self.last_state = PositionControllerState::ImpulsePositioning;
         (self.velocity_avg_pct_s, self.setpoint_rate_avg_pct_s) = (0.0, 0.0);
         self.observation = Observation::new(position_pct);
         self.forget();
@@ -452,50 +454,56 @@ impl Friction {
     /// Шаг 4. Преодолеть трение. Ответ s: какую долю трения добавить.
     fn overcome(
         &mut self,
-        state: State,
+        state: PositionControllerState,
         travel_direction: f32,
         setpoint: &SmoothSetpoint,
-        error: &PositionError,
+        position_error: &PositionError,
         inputs: &PositionControllerInputs,
     ) -> f32 {
-        self.average(state, setpoint, error, inputs);
+        self.average(state, setpoint, position_error, inputs);
         let last_state = core::mem::replace(&mut self.last_state, state);
         match state {
-            State::AtStop => {
+            PositionControllerState::AtStop => {
                 self.forget();
                 0.0
             }
-            State::Tracking => {
-                if last_state != State::Tracking {
+            PositionControllerState::Tracking => {
+                if last_state != PositionControllerState::Tracking {
                     self.forget();
-                    self.observation.position_error_avg_pct = error.pct;
+                    self.observation.position_error_avg_pct = position_error.pct;
                 }
-                self.track(travel_direction, setpoint.rate_pct_s, error)
+                self.track(travel_direction, setpoint.rate_pct_s, position_error)
             }
-            State::ImpulsePositioning => {
-                if last_state == State::Tracking {
+            PositionControllerState::ImpulsePositioning => {
+                if last_state == PositionControllerState::Tracking {
                     self.forget();
                     self.observation.position_avg_pct = inputs.position_pct;
                 }
-                self.position_by_impulses(error.pct, inputs.position_pct)
+                self.position_by_impulses(position_error.pct, inputs.position_pct)
             }
         }
     }
 
     /// Усреднение, в любом состоянии.
-    fn average(&mut self, state: State, setpoint: &SmoothSetpoint, error: &PositionError, inputs: &PositionControllerInputs) {
+    fn average(
+        &mut self,
+        state: PositionControllerState,
+        setpoint: &SmoothSetpoint,
+        position_error: &PositionError,
+        inputs: &PositionControllerInputs,
+    ) {
         self.velocity_avg_pct_s += (inputs.velocity_pct_s - self.velocity_avg_pct_s) / VELOCITY_FILTER;
         self.setpoint_rate_avg_pct_s += (setpoint.delayed_rate_pct_s - self.setpoint_rate_avg_pct_s) / RATE_FILTER;
-        if state == State::Tracking {
+        if state == PositionControllerState::Tracking {
             let error_avg_pct = &mut self.observation.position_error_avg_pct;
-            *error_avg_pct += (error.pred_pct - *error_avg_pct) / ERROR_FILTER;
+            *error_avg_pct += (position_error.pred_pct - *error_avg_pct) / ERROR_FILTER;
         } else {
-            self.observation.step(error.pct, inputs.position_pct, setpoint.delayed_pct, self.setpoint_rate_avg_pct_s);
+            self.observation.step(position_error.pct, inputs.position_pct, setpoint.delayed_pct, self.setpoint_rate_avg_pct_s);
         }
     }
 
     /// Слежение: трение по направлению движения, ошибка, накопление и добавка на срыв.
-    fn track(&mut self, direction: f32, setpoint_rate_pct_s: f32, error: &PositionError) -> f32 {
+    fn track(&mut self, travel_direction: f32, setpoint_rate_pct_s: f32, position_error: &PositionError) -> f32 {
         let error_avg_pct = self.observation.position_error_avg_pct;
         if error_avg_pct * self.integral_share <= 0.0 {
             self.integral_share = 0.0;
@@ -504,38 +512,38 @@ impl Friction {
             let step = INTEGRAL_RATE * CYCLE_S * limit(error_avg_pct / ERROR_SCALE_PCT, -1.0, 1.0);
             self.integral_share = limit(self.integral_share + step, -INTEGRAL_MAX, INTEGRAL_MAX);
         }
-        let (velocity_along, error_along) = (self.velocity_avg_pct_s * direction, error.pct * direction);
+        let (velocity_along, error_along) = (self.velocity_avg_pct_s * travel_direction, position_error.pct * travel_direction);
         if velocity_along < BREAKAWAY_SPEED_ON && error_along > HOLD_TOLERANCE_PCT {
             self.breakaway_share = (self.breakaway_share + BREAKAWAY_RATE * CYCLE_S).min(1.0);
         } else if velocity_along > BREAKAWAY_SPEED_OFF || error_along <= 0.0 {
             self.breakaway_share = 0.0;
         }
         // задание чуть отступило: трение не переворачиваем, а просто не добавляем
-        let rate_along = if setpoint_rate_pct_s * direction <= 0.0 { 0.0 } else { setpoint_rate_pct_s };
+        let rate_along = if setpoint_rate_pct_s * travel_direction <= 0.0 { 0.0 } else { setpoint_rate_pct_s };
         FRICTION_COMP * limit(rate_along / FRICTION_FULL_SPEED_PCT_S, -1.0, 1.0)
-            + limit(error.pred_pct / ERROR_SCALE_PCT, -1.0, 1.0)
+            + limit(position_error.pred_pct / ERROR_SCALE_PCT, -1.0, 1.0)
             + self.integral_share
-            + self.breakaway_share * direction
+            + self.breakaway_share * travel_direction
     }
 
     /// Импульсная доводка: действует первая строка таблицы, условие которой выполнено. Номера строк из главы.
-    fn position_by_impulses(&mut self, error_pct: f32, position_pct: f32) -> f32 {
+    fn position_by_impulses(&mut self, position_error_pct: f32, position_pct: f32) -> f32 {
         self.impulse.count_cycle();
         // 1. импульс не закончен
         if self.impulse.left_ms > 0 {
-            self.observation.start_again(error_pct, position_pct);
+            self.observation.start_again(position_error_pct, position_pct);
             return self.impulse.push();
         }
         // 2. ожидание не закончено
         if self.impulse.settle_left_ms > 0 {
             self.impulse.settle_left_ms = self.impulse.settle_left_ms.saturating_sub(1);
-            self.observation.start_again(error_pct, position_pct);
+            self.observation.start_again(position_error_pct, position_pct);
             return 0.0;
         }
         // 3. заслонка ещё движется
         if self.velocity_avg_pct_s.abs() > COAST_SPEED_PCT_S {
-            self.observation.start_again(error_pct, position_pct);
-            return self.coast(error_pct);
+            self.observation.start_again(position_error_pct, position_pct);
+            return self.coast(position_error_pct);
         }
         // 4. наблюдали мало
         if !self.observation.is_long_enough() {
@@ -557,15 +565,15 @@ impl Friction {
         }
         // 7. новый импульс
         self.start_impulse();
-        self.observation.start_again(error_pct, position_pct);
+        self.observation.start_again(position_error_pct, position_pct);
         self.impulse.push()
     }
 
     /// Выбег: помогаем движению, только если заслонка сама не дойдёт до задания.
-    fn coast(&self, error_pct: f32) -> f32 {
+    fn coast(&self, position_error_pct: f32) -> f32 {
         let direction = sign(self.velocity_avg_pct_s);
         let coasting_pct = self.velocity_avg_pct_s * self.coasting_time_ms * S_PER_MS;
-        if (error_pct - coasting_pct) * direction > 0.0 { direction * FRICTION_COMP } else { 0.0 }
+        if (position_error_pct - coasting_pct) * direction > 0.0 { direction * FRICTION_COMP } else { 0.0 }
     }
 
     /// Допуск ошибки. После многих импульсов подряд и после долгого покоя он больше: иначе заслонка дёргалась бы около задания.
@@ -631,8 +639,8 @@ struct Observation {
     /// x_avg.
     position_avg_pct: f32,
     /// Наименьшее и наибольшее r_d за время наблюдения.
-    setpoint_min_pct: f32,
-    setpoint_max_pct: f32,
+    setpoint_delayed_min_pct: f32,
+    setpoint_delayed_max_pct: f32,
 }
 
 impl Observation {
@@ -642,15 +650,15 @@ impl Observation {
             average_length: 1.0,
             position_error_avg_pct: 0.0,
             position_avg_pct: position_pct,
-            setpoint_min_pct: 0.0,
-            setpoint_max_pct: 0.0,
+            setpoint_delayed_min_pct: 0.0,
+            setpoint_delayed_max_pct: 0.0,
         }
     }
 
     /// Наблюдать заново: этот цикл первый.
-    fn start_again(&mut self, error_pct: f32, position_pct: f32) {
+    fn start_again(&mut self, position_error_pct: f32, position_pct: f32) {
         self.count_from_one();
-        (self.position_error_avg_pct, self.position_avg_pct) = (error_pct, position_pct);
+        (self.position_error_avg_pct, self.position_avg_pct) = (position_error_pct, position_pct);
     }
 
     fn count_from_one(&mut self) {
@@ -658,22 +666,22 @@ impl Observation {
     }
 
     /// Ещё один цикл наблюдения. Когда задание медленно изменяется, длинное среднее отставало бы, поэтому его длина ограничена.
-    fn step(&mut self, error_pct: f32, position_pct: f32, setpoint_delayed_pct: f32, setpoint_rate_avg_pct_s: f32) {
+    fn step(&mut self, position_error_pct: f32, position_pct: f32, setpoint_delayed_pct: f32, setpoint_rate_avg_pct_s: f32) {
         self.observe_ms = self.observe_ms.saturating_add(1);
         let longest = (HOLD_TOLERANCE_PCT / (setpoint_rate_avg_pct_s.abs() * CYCLE_S)).max(OBSERVE_MIN_MS as f32);
         self.average_length = (self.average_length + 1.0).min(OBSERVE_MAX_MS as f32).min(longest);
-        self.position_error_avg_pct += (error_pct - self.position_error_avg_pct) / self.average_length;
+        self.position_error_avg_pct += (position_error_pct - self.position_error_avg_pct) / self.average_length;
         self.position_avg_pct += (position_pct - self.position_avg_pct) / self.average_length;
         if self.observe_ms <= 2 {
-            (self.setpoint_min_pct, self.setpoint_max_pct) = (setpoint_delayed_pct, setpoint_delayed_pct);
+            (self.setpoint_delayed_min_pct, self.setpoint_delayed_max_pct) = (setpoint_delayed_pct, setpoint_delayed_pct);
         }
-        self.setpoint_min_pct = self.setpoint_min_pct.min(setpoint_delayed_pct);
-        self.setpoint_max_pct = self.setpoint_max_pct.max(setpoint_delayed_pct);
+        self.setpoint_delayed_min_pct = self.setpoint_delayed_min_pct.min(setpoint_delayed_pct);
+        self.setpoint_delayed_max_pct = self.setpoint_delayed_max_pct.max(setpoint_delayed_pct);
     }
 
     /// Размах задания за время наблюдения.
     fn setpoint_ripple_pct(&self) -> f32 {
-        self.setpoint_max_pct - self.setpoint_min_pct
+        self.setpoint_delayed_max_pct - self.setpoint_delayed_min_pct
     }
 
     /// Хватит ли наблюдения, чтобы судить об ошибке. Если задание дрожит, наблюдают дольше.
@@ -803,11 +811,23 @@ mod tests {
     }
 
     /// Один цикл импульсной доводки: задание неподвижно, r_d равно `delayed_pct`.
-    fn positioning(friction: &mut Friction, error_pct: f32, position_pct: f32, velocity_pct_s: f32, delayed_pct: f32) -> f32 {
+    fn positioning(
+        friction: &mut Friction,
+        position_error_pct: f32,
+        position_pct: f32,
+        velocity_pct_s: f32,
+        delayed_pct: f32,
+    ) -> f32 {
         let setpoint =
             SmoothSetpoint { filt_pct: 50.0, rate_pct_s: 0.0, accel_pct_s2: 0.0, delayed_pct, delayed_rate_pct_s: 0.0 };
-        let error = PositionError { pct: error_pct, pred_pct: error_pct };
-        friction.overcome(State::ImpulsePositioning, 0.0, &setpoint, &error, &at(50.0, position_pct, velocity_pct_s))
+        let position_error = PositionError { pct: position_error_pct, pred_pct: position_error_pct };
+        friction.overcome(
+            PositionControllerState::ImpulsePositioning,
+            0.0,
+            &setpoint,
+            &position_error,
+            &at(50.0, position_pct, velocity_pct_s),
+        )
     }
 
     /// Строки 1, 2, 4, 6 и 7, CTRL-07. Заслонка стоит в 0,5 % от задания и не сдвигается.
@@ -881,9 +901,11 @@ mod tests {
     /// Шаг 3: задание стоит на 0,05 %. Заслонка до 0,6 % на упоре, дальше импульсная доводка. То же для задания у 0,1 %.
     #[test]
     fn at_stop_only_near_the_stop() {
-        for (filt_pct, position_pct, expected) in
-            [(0.05, 0.5, State::AtStop), (0.05, 0.7, State::ImpulsePositioning), (0.11, 0.5, State::ImpulsePositioning)]
-        {
+        for (filt_pct, position_pct, expected) in [
+            (0.05, 0.5, PositionControllerState::AtStop),
+            (0.05, 0.7, PositionControllerState::ImpulsePositioning),
+            (0.11, 0.5, PositionControllerState::ImpulsePositioning),
+        ] {
             let (delayed_pct, delayed_rate_pct_s) = (filt_pct, 0.0);
             let setpoint = SmoothSetpoint { filt_pct, rate_pct_s: 0.0, accel_pct_s2: 0.0, delayed_pct, delayed_rate_pct_s };
             assert_eq!(Travel::standing_at(filt_pct).choose_state(&setpoint, position_pct, 0.0), expected);
@@ -990,7 +1012,7 @@ mod tests {
         ] {
             let mut friction = friction();
             (friction.impulse.count, friction.impulse.idle_ms) = (count, idle_ms);
-            friction.observation.setpoint_max_pct = ripple;
+            friction.observation.setpoint_delayed_max_pct = ripple;
             assert!((friction.tolerance_pct() - expected).abs() < 1e-6, "{count} {idle_ms} {ripple}");
         }
     }
@@ -1012,7 +1034,7 @@ mod tests {
     #[test]
     fn first_cycle_after_tracking() {
         let mut friction = friction();
-        friction.last_state = State::Tracking;
+        friction.last_state = PositionControllerState::Tracking;
         (friction.integral_share, friction.breakaway_share) = (0.5, 0.5);
         (friction.observation.position_error_avg_pct, friction.observation.position_avg_pct) = (0.4, 12.0);
         assert_eq!(positioning(&mut friction, 0.2, 50.0, 0.0, 50.0), 0.0);
@@ -1054,7 +1076,7 @@ mod tests {
         for ms in 0..2000 {
             used.step(&LIVE_PROFILE, &at(0.1 * (ms % 700) as f32, 0.09 * (ms % 700) as f32, 90.0), ms == 0);
         }
-        assert!(used.friction.last_state == State::Tracking && used.steady_ms > 0 && used.spring_comp_v > 0.0);
+        assert!(used.friction.last_state == PositionControllerState::Tracking && used.steady_ms > 0 && used.spring_comp_v > 0.0);
         let mut fresh = PositionController::new(&LIVE_PROFILE);
         (fresh.motor_gain, fresh.friction.impulse_gain) = (used.motor_gain, used.friction.impulse_gain);
         for (position_pct, setpoint_pct) in [(40.0, 40.0), (100.7, 100.0), (-0.7, 0.0)] {
@@ -1090,7 +1112,12 @@ mod tests {
         let mut friction = friction();
         let setpoint =
             SmoothSetpoint { filt_pct: 50.0, rate_pct_s: 0.0, accel_pct_s2: 0.0, delayed_pct: 50.0, delayed_rate_pct_s: 32.0 };
-        friction.average(State::Tracking, &setpoint, &PositionError { pct: 0.0, pred_pct: 8.0 }, &at(50.0, 50.0, 4.0));
+        friction.average(
+            PositionControllerState::Tracking,
+            &setpoint,
+            &PositionError { pct: 0.0, pred_pct: 8.0 },
+            &at(50.0, 50.0, 4.0),
+        );
         let averages =
             [friction.velocity_avg_pct_s, friction.setpoint_rate_avg_pct_s, friction.observation.position_error_avg_pct];
         assert_eq!(averages, [1.0, 1.0, 1.0]);
@@ -1136,7 +1163,7 @@ mod tests {
     /// CTRL-06, CTRL-14: поправка не выходит за свои границы, и на границе есть признак.
     #[test]
     fn motor_gain_stays_within_limits() {
-        for (error_pct, gain) in [(2.0, MOTOR_GAIN_MAX), (-2.0, MOTOR_GAIN_MIN)] {
+        for (position_error_pct, gain) in [(2.0, MOTOR_GAIN_MAX), (-2.0, MOTOR_GAIN_MIN)] {
             let mut controller = PositionController::new(&LIVE_PROFILE);
             let setpoint = SmoothSetpoint {
                 filt_pct: 50.0,
@@ -1145,13 +1172,13 @@ mod tests {
                 delayed_pct: 50.0,
                 delayed_rate_pct_s: 100.0,
             };
-            let (error, voltage) = (
-                PositionError { pct: error_pct, pred_pct: 0.0 },
+            let (position_error, voltage) = (
+                PositionError { pct: position_error_pct, pred_pct: 0.0 },
                 Voltage { motion_voltage_v: 2.0, motor_voltage_request_v: 3.0 },
             );
             assert!(!controller.gain_at_limit());
             for _ in 0..60_000 {
-                controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
+                controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &position_error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
             }
             assert_eq!((controller.motor_gain, controller.gain_at_limit()), (gain, true));
             controller.motor_gain += 0.01 * sign(1.0 - gain);
@@ -1197,10 +1224,10 @@ mod tests {
                 delayed_pct: 50.0,
                 delayed_rate_pct_s: 100.0,
             };
-            let (error, voltage) =
+            let (position_error, voltage) =
                 (PositionError { pct: 1.0, pred_pct: 1.0 }, Voltage { motion_voltage_v: 2.0, motor_voltage_request_v: 3.0 });
             let before = controller.motor_gain;
-            controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
+            controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &position_error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
             controller.motor_gain != before
         };
         for accel_v in [0.6, -0.6] {
