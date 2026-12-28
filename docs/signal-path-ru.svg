@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1040" font-family="'Droid Sans','Noto Sans','Liberation Sans',Arial,sans-serif" role="img">
+<title>Путь сигнала за один цикл: измерение, формирование задания, управление, защита и то, что они передают друг другу</title>
+<!-- data-put: по какой стрелке идут слова классов z и s. Машина эти слова пока не сверяет -->
+<style>
+text { text-anchor: middle; font-size: 14px; fill: #33475b }
+.f { font-size: 18px; font-weight: 700; fill: #1d2b3a } .o { fill: #4a5a69 }
+.z { font-size: 16.5px; font-weight: 700; fill: #1c5f9e } .p { font-size: 13.5px; font-style: italic; fill: #5b7da3 }
+.v .z { fill: #8a3f12 } .v .s { fill: #5a4636 } .v .p { fill: #a0714d }
+.l text { text-anchor: start } .l .r { text-anchor: end } .b { font-weight: 700; fill: #1d2b3a }
+</style>
+<defs>
+<marker id="g" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#1c5f9e"/></marker>
+<marker id="t" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#33475b"/></marker>
+<marker id="n" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#b3541a"/></marker>
+</defs>
+<rect width="1000" height="1040" fill="#fff"/>
+<!-- стрелки: следующий цикл -->
+<g fill="none" stroke="#b3541a" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#n)">
+<path d="M754 780 H728"/><path d="M619 736 V614"/><path d="M780 834 V866 H377 V826"/><path d="M377 866 H163 V818"/><path d="M377 736 V442"/><path d="M84 780 H54 V216"/><path d="M512 560 H246"/><path d="M228 520 V216"/>
+</g>
+<path d="M366 560 H388" stroke="#fff" stroke-width="8"/><path d="M366 560 H388" stroke="#b3541a" stroke-width="2"/>
+<!-- стрелки: тот же цикл -->
+<g fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#t)">
+<path d="M619 88 H872 V110"/><path d="M972 320 V726"/><path d="M664 386 H954 V726"/><path d="M968 834 V896" marker-start="url(#t)"/>
+</g>
+<!-- стрелки: главный путь -->
+<path d="M698 316 V480" stroke="#fff" stroke-width="13"/>
+<g fill="none" stroke="#1c5f9e" stroke-width="5" marker-end="url(#g)">
+<path d="M110 68 V104"/><path d="M242 160 H268"/><path d="M206 108 V88 H619 V108"/><path d="M377 246 V328"/><path d="M484 386 H510"/><path d="M588 420 V500"/><path d="M698 312 V500"/><path d="M726 560 H752"/><path d="M846 666 V722"/><path d="M810 834 V894"/><path d="M34 929 H12 V37 H30"/>
+</g>
+<!-- функции -->
+<g fill="#fff" stroke="#1c5f9e" stroke-width="2.5"><rect x="34" y="108" width="208" height="104" rx="9"/><rect x="270" y="334" width="214" height="104" rx="9"/><rect x="512" y="506" width="214" height="104" rx="9"/><rect x="34" y="974" width="956" height="60" rx="8"/></g>
+<rect x="754" y="728" width="236" height="104" rx="9" fill="#fbe3cc" stroke="#b3541a" stroke-width="2.5"/>
+<text class="f" x="138" y="136">1. Измерение</text><text class="o" x="138" y="161">переводит показания</text><text class="o" x="138" y="179">в проценты и решает,</text><text class="o" x="138" y="197">чему верить</text>
+<text class="f" x="377" y="360">2. Формирование</text><text class="f" x="377" y="381">задания</text><text class="o" x="377" y="404">решает, на сколько</text><text class="o" x="377" y="422">открыть заслонку</text>
+<text class="f" x="619" y="534">3. Управление</text><text class="o" x="619" y="559">сравнивает заслонку</text><text class="o" x="619" y="577">с заданием, вычисляет</text><text class="o" x="619" y="595">напряжение мотора</text>
+<text class="f" x="872" y="757">4. Защита</text><text class="o" x="872" y="781">ищет неисправности.</text><text class="o" x="872" y="799">Только она включает</text><text class="o" x="872" y="817">и отключает мост</text>
+<!-- что передают в том же цикле -->
+<g fill="#f1f6fb" stroke="#9db7d0" stroke-width="1.2"><rect x="270" y="112" width="214" height="134" rx="7"/><rect x="512" y="112" width="214" height="200" rx="7"/><rect x="754" y="112" width="236" height="208" rx="7"/><rect x="512" y="352" width="152" height="68" rx="7"/><rect x="754" y="508" width="184" height="158" rx="7"/></g>
+<g data-put="измерение → формирование задания"><text class="z" x="377" y="137">положение ручки, %</text><text class="p" x="377" y="156">чего хочет водитель</text>
+<text class="s" x="377" y="184">положение заслонки,</text><text class="s" x="377" y="202">обороты, запросы ЭБУ,</text><text class="s" x="377" y="220">событие старта</text></g>
+<g data-put="измерение → управление"><text class="z" x="619" y="137">положение заслонки, %</text><text class="p" x="619" y="156">где заслонка сейчас</text>
+<text class="s" x="619" y="183">датчики заслонки, готовность</text><text class="s" x="619" y="201">датчиков, питание датчиков,</text><text class="s" x="619" y="219">напряжение сети, обороты,</text><text class="s" x="619" y="237">состояние моста, зажигание,</text><text class="s" x="619" y="255">событие старта, команда</text><text class="s" x="619" y="273">человека, паспорта,</text><text class="s" x="619" y="291">показания датчиков</text><text class="p" x="619" y="307" style="font-size:12.5px">только для калибровок</text></g>
+<g data-put="измерение → защита"><text class="z" x="872" y="137">датчики ручки,</text><text class="z" x="872" y="157">датчики заслонки</text><text class="p" x="872" y="176">каждый отдельно, для проверки</text>
+<text class="s" x="872" y="203">положение ручки, положение</text><text class="s" x="872" y="221">заслонки, питание датчиков,</text><text class="s" x="872" y="239">напряжение сети, обороты,</text><text class="s" x="872" y="257">состояние моста, запросы ЭБУ,</text><text class="s" x="872" y="275">событие старта, команда</text><text class="s" x="872" y="293">человека, паспорта,</text><text class="s" x="872" y="311">метка выполнения</text></g>
+<g data-put="формирование задания → управление"><text class="z" x="588" y="381">задание, %</text><text class="p" x="588" y="402">где быть заслонке</text></g>
+<g data-put="формирование задания → защита"><text class="s" x="846" y="378">задание, метка выполнения</text><text class="p" x="846" y="404">защита проверяет и его</text></g>
+<g data-put="управление → защита"><text class="z" x="846" y="533">напряжение</text><text class="z" x="846" y="553">мотора, В</text>
+<text class="s" x="846" y="580">просьба отключить мост,</text><text class="s" x="846" y="598">режим, стартовая</text><text class="s" x="846" y="616">проверка, поправка силы</text><text class="s" x="846" y="634">мотора, метка</text><text class="s" x="846" y="652">выполнения</text></g>
+<!-- что придёт в следующем цикле -->
+<g class="v"><g fill="#fdf5ec" stroke="#dcb48f" stroke-width="1.2"><rect x="84" y="520" width="158" height="80" rx="7"/><rect x="84" y="736" width="158" height="80" rx="7"/><rect x="270" y="736" width="214" height="88" rx="7"/><rect x="512" y="736" width="214" height="88" rx="7"/></g>
+<g data-put="управление → измерение"><text class="z" x="163" y="546">стартовая</text><text class="z" x="163" y="565">проверка</text><text class="p" x="163" y="586">неисправный датчик</text></g>
+<g data-put="защита → измерение"><text class="z" x="163" y="762">проверка</text><text class="z" x="163" y="781">на упоре</text><text class="p" x="163" y="802">неисправный датчик</text></g>
+<g data-put="защита → формирование задания"><text class="z" x="377" y="766">уровень реакции</text><text class="s" x="377" y="792">время отключения моста</text></g>
+<g data-put="защита → управление"><text class="z" x="619" y="766">уровень реакции</text><text class="s" x="619" y="790">коды неисправностей,</text><text class="s" x="619" y="808">время отключения моста</text></g>
+</g>
+<!-- обозначения -->
+<g class="l"><text x="108" y="346">главный путь</text><text x="108" y="372">тот же цикл</text><text x="108" y="398">следующий цикл</text></g>
+<path d="M68 341 H100" stroke="#1c5f9e" stroke-width="5"/><path d="M68 367 H100" stroke="#33475b" stroke-width="1.8"/><path d="M68 393 H102" stroke="#b3541a" stroke-width="2" stroke-dasharray="7 5"/>
+<!-- слой платы, индикация и связь -->
+<g fill="#e3e8ee"><rect x="34" y="6" width="956" height="62" rx="8"/><rect x="34" y="898" width="956" height="62" rx="8"/></g>
+<g class="l">
+<g data-put="слой платы → измерение"><text x="48" y="32"><tspan class="b">СЛОЙ ПЛАТЫ</tspan> собрал за прошлую миллисекунду: <tspan class="s">показания датчиков, питание датчиков, напряжение сети,</tspan></text><text class="s" x="48" y="54">состояние моста, обороты, запросы ЭБУ, событие старта, зажигание, команда человека, паспорта</text></g>
+<g data-put="защита → слой платы"><text class="s" x="826" y="862">команда мосту,</text><text class="s" x="826" y="881">просьба к ЭБУ</text></g>
+<g data-put="защита → слой платы; слой платы → защита"><text class="s r" x="980" y="924">контроль процессора</text></g>
+<g data-put="управление → слой платы"><text class="r" x="980" y="946">после калибровки управление отдаёт <tspan class="s">паспорта</tspan></text></g>
+<text x="48" y="924"><tspan class="b">СЛОЙ ПЛАТЫ</tspan> подаёт напряжение на мотор, заслонка поворачивается.</text><text x="48" y="946">Через 1 мс датчики покажут её новое положение</text>
+<text x="48" y="1000"><tspan class="b">5. Индикация и связь</tspan> показывает водителю и записывает всё, что произошло. Заслонкой не управляет.</text>
+<text x="48" y="1022">Главное для водителя: <tspan class="s" data-put="защита → индикация и связь">уровень реакции, коды неисправностей</tspan>, <tspan class="s" data-put="управление → индикация и связь">режим</tspan>. Защите сообщает <tspan class="s" data-put="индикация и связь → защита">состояние связи</tspan></text>
+</g>
+</svg>

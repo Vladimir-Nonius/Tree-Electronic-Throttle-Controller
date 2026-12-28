@@ -12,7 +12,7 @@ import os, re, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
 DOKUMENTY = ['contract', 'plan', 'architecture', 'glossary', 'variables', 'control', 'regulator', 'calibration', 'faults', 'requirements', 'decisions', '../PRAVILA']
-SHEMY = ['architecture-ru.svg', 'control-ru.svg', 'regulator-ru.svg']
+SHEMY = ['signal-path-ru.svg', 'architecture-ru.svg', 'control-ru.svg', 'regulator-ru.svg']
 SLOV = 20
 # «закрытие» само по себе: не «плавное…», не «…без обратной связи», не «время закрытия», не пара «для открытия и закрытия», не слово в кавычках
 ZAKRYTIE = re.compile(r'(?<!«)(?<!плавное )(?<!плавного )(?<!плавном )(?<!принудительное )(?<!принудительного )(?<!принудительном )(?<!свободное )(?<!время )(?<!открытия и )'
