@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1040" font-family="'Droid Sans','Noto Sans','Liberation Sans',Arial,sans-serif" role="img">
 <title>Путь сигнала за один цикл: измерение, формирование задания, управление, защита и то, что они передают друг другу</title>
-<!-- data-put: по какой стрелке идут слова классов z и s. Машина эти слова пока не сверяет -->
+<!-- data-put: по какой стрелке идут слова классов z и s. Их сверяет с таблицей архитектуры docs/architecture_check.py -->
 <style>
 text { text-anchor: middle; font-size: 14px; fill: #33475b }
 .f { font-size: 18px; font-weight: 700; fill: #1d2b3a } .o { fill: #4a5a69 }

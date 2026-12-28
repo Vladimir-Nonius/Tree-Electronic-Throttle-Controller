@@ -668,19 +668,68 @@
 
 ### Переменные между функциями
 
-В таблице только переменные, которые переходят от одной функции к другой. Их описание и единицы хранит [реестр](variables.ru.md).
+Таблица показывает, кто вычисляет переменную, кто её берёт и чего ещё нет в программе. Первая графа называет её так же, как [схема](#путь-сигнала-за-один-цикл). Описание и единицы хранит [реестр](variables.ru.md).
 
-| функция | вход | выход |
-|---|---|---|
-| измерение | `cycle`, `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `bridge_status`, `engine_rpm`, `ecu_age_ms`, `spring_reference_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `grip_profile`, `start_check_result`, `stop_probe_result` | `flow_mark_1`, `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `sensors_ready`, `grip_zero_status`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `spring_reference_ms`, `throttle_profile_status`, `grip_profile_status` |
-| формирование задания | `cycle`, `grip_pct`, `grip_valid`, `position_pct`, `position_valid`, `engine_rpm`, `engine_rpm_valid`, `bridge_off_ms`, `external_request_pct`, `add_request_pct`, `limit_request_pct`, `request_valid`, `start_kind`, `reaction_level` | `setpoint_pct`, `flow_mark_2` |
-| управление | `cycle`, `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2`, `setpoint_pct`, `position_pct`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `supply_v`, `supply_valid`, `throttle_supply_v`, `bridge_status`, `sensors_ready`, `engine_rpm`, `engine_rpm_valid`, `start_kind`, `ignition_on`, `human_command`, `throttle_profile`, `throttle_profile_status`, `grip_profile_status`, `spring_reference_ms`, `reaction_level`, `fault_codes`, `bridge_off_ms` | `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `mode`, `start_check_result`, `gain_at_limit`, `new_profile`, `flow_mark_3` |
-| защита | `cycle`, `position_pct`, `position_valid`, `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid`, `grip_pct`, `grip_valid`, `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid`, `grip_supply_1_v`, `grip_supply_2_v`, `throttle_supply_v`, `supply_v`, `supply_valid`, `grip_zero_status`, `setpoint_pct`, `motor_voltage_v`, `motor_voltage_request_v`, `bridge_off_request`, `human_command`, `mode`, `start_check_result`, `gain_at_limit`, `bridge_status`, `engine_rpm`, `engine_rpm_valid`, `request_valid`, `throttle_profile_status`, `grip_profile_status`, `start_kind`, `flow_mark_1`, `flow_mark_2`, `flow_mark_3`, `self_test_status`, `reset_count`, `cycle_late_count`, `monitor_question`, `comm_status` | `bridge_command`, `reaction_level`, `fault_codes`, `bridge_off_ms`, `rpm_limit_request`, `stop_probe_result`, `monitor_answer` |
-| индикация и связь | `fault_codes`, `reaction_level`, `mode` и все остальные для записи прогона | `comm_status`, лампа, светодиод, сообщения, запись прогона |
+- Каждую переменную вычисляет кто-то один, остальные её только читают.
+- Данные слоя платы получает измерение и передаёт остальным. Исключение: контроль процессора, эти данные защита получает прямо.
+- Если функция работает раньше той, которая вычисляет переменную, она получает значение прошлого цикла.
+- Скобки означают, что программа этого ещё не делает. Последняя графа говорит, какой части не хватает.
+
+| на схеме | переменные | вычисляет | берут | чего ещё нет в программе |
+|---|---|---|---|---|
+| показания датчиков | `throttle_raw_1`, `throttle_raw_2`, `grip_raw_1`, `grip_raw_2` | слой платы | измерение, (управление) | калибровки |
+| питание датчиков | `grip_supply_1_v`, `grip_supply_2_v` | слой платы | измерение, защита | |
+| | `throttle_supply_v` | слой платы | измерение, управление, защита | |
+| напряжение сети | `supply_v` | слой платы | измерение, управление, защита | |
+| | `supply_valid` | измерение | управление, защита | |
+| состояние моста | `bridge_status` | слой платы | измерение, управление, защита | |
+| обороты | `engine_rpm` | слой платы | измерение, формирование задания, управление, защита | |
+| | `engine_rpm_valid` | измерение | формирование задания, управление, защита | |
+| | `ecu_age_ms` | слой платы | измерение | |
+| запросы ЭБУ | `add_request_pct` | слой платы | измерение, формирование задания | |
+| | `external_request_pct` | слой платы | (измерение), (формирование задания) | круиз-контроль |
+| | `limit_request_pct` | слой платы | (измерение), (формирование задания) | противобуксовочная система |
+| | `request_valid` | измерение | формирование задания, защита | |
+| событие старта | `start_kind` | слой платы | измерение, формирование задания, управление, защита | |
+| зажигание | `ignition_on` | слой платы | измерение, управление | |
+| команда человека | `human_command` | слой платы | измерение, управление, защита | |
+| паспорта | `throttle_profile`, `spring_reference_ms` | слой платы | измерение, управление | |
+| | `grip_profile` | слой платы | измерение | |
+| | `throttle_profile_status`, `grip_profile_status` | измерение | управление, защита | |
+| | `new_profile` | (управление) | слой платы | калибровки |
+| положение ручки | `grip_pct`, `grip_valid` | измерение | формирование задания, защита | |
+| | `grip_zero_status` | измерение | защита | |
+| датчики ручки | `grip_main_pct`, `grip_backup_pct`, `grip_main_valid`, `grip_backup_valid` | измерение | защита | |
+| положение заслонки | `position_pct` | измерение | формирование задания, управление, защита | |
+| | `position_valid` | измерение | формирование задания, защита | |
+| датчики заслонки | `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid` | измерение | управление, защита | |
+| готовность датчиков | `sensors_ready` | измерение | управление | |
+| задание | `setpoint_pct` | формирование задания | управление, защита | |
+| напряжение мотора | `motor_voltage_v`, `motor_voltage_request_v` | управление | защита | |
+| просьба отключить мост | `bridge_off_request` | управление | защита | |
+| поправка силы мотора | `gain_at_limit` | управление | защита | |
+| режим | `mode` | управление | защита, индикация и связь | |
+| стартовая проверка | `start_check_result` | управление | измерение, защита | |
+| уровень реакции | `reaction_level` | защита | формирование задания, управление, индикация и связь | |
+| коды неисправностей | `fault_codes` | защита | управление, индикация и связь | |
+| время отключения моста | `bridge_off_ms` | защита | формирование задания, управление | |
+| проверка на упоре | `stop_probe_result` | защита | измерение | |
+| команда мосту | `bridge_command` | защита | слой платы | |
+| просьба к ЭБУ | `rpm_limit_request` | защита | слой платы | |
+| номер цикла | `cycle` | главный цикл | измерение, формирование задания, управление, защита | |
+| метка выполнения | `flow_mark_1` | измерение | защита | |
+| | `flow_mark_2` | формирование задания | защита | |
+| | `flow_mark_3` | управление | защита | |
+| контроль процессора | `reset_count` | слой платы | защита | |
+| | `cycle_late_count`, `self_test_status`, `monitor_question` | слой платы | (защита) | слой платы |
+| | `monitor_answer` | (защита) | слой платы | слой платы |
+| состояние связи | `comm_status` | индикация и связь | (защита) | индикация и связь |
+
+Индикация и связь получает и остальные переменные: они нужны для записи прогона.
 
 Показания `throttle_raw_1` и `throttle_raw_2` управление использует только в калибровке заслонки, `grip_raw_1` и `grip_raw_2` только в калибровке ручки. Паспорта в это время ещё нет. В этом режиме признак датчика означает, что показание лежит в допустимом диапазоне.
 
-Новую переменную сначала вносят в реестр, затем в эту таблицу, и только потом в программу.
+Новую переменную сначала вносят в реестр, затем в эту таблицу, и только потом в программу. Забытое место находит `./proverit.sh`: он сверяет с таблицей схему, требования, реестр и программу.
 
 ### Порядок и время
 

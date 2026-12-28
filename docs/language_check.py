@@ -5,13 +5,13 @@
 1. Прежние слова из столбца «раньше» в документах не встречаются. Обычные слова русского языка перечислены в OBYCHNYE.
 2. Слово «журнал» стоит с полным названием.
 3. Предложение не длиннее 20 слов.
-6. Таблица «переменные между функциями» совпадает с реестром. Символ и имя в любой таблице «символ, имя» такие же, как в реестре; каждое `имя_с_единицей` в тексте есть в реестре.
+6. Символ и имя в любой таблице «символ, имя» такие же, как в реестре; каждое `имя_с_единицей` в тексте есть в реестре.
 10. Слово «закрытие» стоит с полным названием, на схемах тоже.
 """
 import os, re, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-DOKUMENTY = ['contract', 'plan', 'architecture', 'glossary', 'variables', 'control', 'regulator', 'calibration', 'faults', 'requirements', 'decisions', '../PRAVILA']
+DOKUMENTY = ['overview', 'contract', 'plan', 'architecture', 'glossary', 'variables', 'control', 'regulator', 'calibration', 'faults', 'requirements', 'decisions', '../PRAVILA']
 SHEMY = ['signal-path-ru.svg', 'architecture-ru.svg', 'control-ru.svg', 'regulator-ru.svg']
 SLOV = 20
 # «закрытие» само по себе: не «плавное…», не «…без обратной связи», не «время закрытия», не пара «для открытия и закрытия», не слово в кавычках
@@ -75,43 +75,16 @@ for d in DOKUMENTY:
             n = len(re.findall(r'[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*', p))
             if n > SLOV:
                 beda.append(f'{d}: {n} слов: {p[:90]}…')
-    if d in ('contract', 'architecture', 'control', 'regulator', 'calibration', 'faults', 'requirements', 'plan'):
+    if d in ('overview', 'contract', 'architecture', 'control', 'regulator', 'calibration', 'faults', 'requirements', 'plan'):
         beda += [f'{d}: `{n}` нет в реестре' for n in sorted(set(re.findall(r'`([a-z][a-z0-9]*_[a-z0-9_]+)`', t)) - imena)]
         for c in stroki_tablic(t):
             if len(c) == 3 and re.fullmatch(r'`\w+`', c[1]) and pary.get(c[0]) != c[1].strip('`'):
                 beda.append(f'{d}: {c[0]} это {c[1]}, а в реестре {pary.get(c[0])}')
-# «переменные между функциями» против столбца «вычисляет → использует» реестра
-svyazi, FUNKCII = {}, {'слой платы', 'измерение', 'формирование задания', 'управление', 'защита', 'индикация'}
-KTO = FUNKCII | {'главный цикл'}  # он только считает циклы, своих таблиц у него нет
-for c in stroki_tablic(reestr):
-    if len(c) == 5 and '→' in c[3]:
-        cep = [set(re.split(r',\s*', x.strip())) for x in c[3].split('→')]
-        if len(set().union(*cep)) < 2 or not set().union(*cep) <= KTO:
-            continue  # переменная внутри одной функции
-        for n in re.findall(r'`(\w+)`', c[1]):
-            svyazi[n] = (set().union(*cep[1:]), set().union(*cep[:-1]))  # кто получает, кто отдаёт
-for c in stroki_tablic(chitat('architecture.ru.md').split('### Переменные между функциями')[1].split('\n### ')[0]):
-    f = c[0].replace('индикация и связь', 'индикация')
-    if f in ('функция', '---'):
-        continue
-    for kuda, spisok, chto in ((0, c[1], 'получает'), (1, c[2], 'отдаёт')):
-        est = set(re.findall(r'`(\w+)`', spisok))
-        nado = {n for n, k in svyazi.items() if f in k[kuda]}
-        beda += [f'architecture: {f} {chto} `{n}`, в реестре этого нет' for n in sorted(est - nado)]
-        beda += [f'architecture: по реестру {f} {chto} `{n}`, в таблице этого нет' for n in sorted(nado - est)]
 kody = re.findall(r'^\| (\d\d) \|', chitat('faults.ru.md').split('## Как вызвать')[0], re.M)
 beda += [f'faults: код {k} встречается дважды' for k in sorted({k for k in kody if kody.count(k) > 1})]
 nomera = re.findall(r'^\| ([A-Z]+-\d\d) \| (.*?) \| ', chitat('requirements.ru.md'), re.M)
 beda += [f'requirements: номер {k} встречается дважды' for k in sorted({k for k, _ in nomera if [n for n, _ in nomera].count(k) > 1})]
 beda += [f'requirements: {k} не требование: нет «должен» или «должна»' for k, t in nomera if not re.search(r'долж(?:ен|на|но|ны)', t)]
-# вход и выход каждой функции в требованиях совпадают с реестром
-for f, (vhod, vyhod) in {f: ({n for n, k in svyazi.items() if f in k[0]}, {n for n, k in svyazi.items() if f in k[1]}) for f in FUNKCII}.items():
-    zag = {'индикация': 'Индикация и связь'}.get(f, f[0].upper() + f[1:])
-    razdel = re.split(r'^## \d\. ' + zag + r'$', chitat('requirements.ru.md'), flags=re.M)[1].split('\n## ')[0]
-    est_vhod, est_vyhod = (set(re.findall(r'`(\w+)`', ' '.join(c[2] for c in stroki_tablic(k) if len(c) == 3)))
-                           for k in (razdel.split('**Вход**')[1].split('**Выход**')[0], razdel.split('**Выход**')[1].split('**Задачи**')[0]))
-    beda += [f'requirements: {f}, вход не как в реестре: {n}' for n in sorted(vhod ^ est_vhod)]
-    beda += [f'requirements: {f}, выход не как в реестре: {n}' for n in sorted(vyhod ^ est_vyhod)]
 novye = reestr[reestr.index('## Пределы, назначенные'):reestr.index('## Числа платы')]
 ispolzuyut = chitat('requirements.ru.md') + chitat('faults.ru.md')
 beda += [f'requirements: число {n} назначено, но ни одно требование его не использует'

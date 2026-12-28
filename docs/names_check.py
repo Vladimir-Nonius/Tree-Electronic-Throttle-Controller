@@ -7,13 +7,20 @@
 3. Таблица неисправностей: каждая графа и имя каждого кода как в faults.ru.md.
 4. В условиях неисправностей нет общей ветки «_ =>»: неисправность без условия программа не соберёт.
 5. Каждое число limits.rs программа использует. Исключение: числа, которых ждёт ещё не написанная часть, список ZHDUT_CHISLA.
-6. Каждая функция читает всё, что архитектура записала в её вход, и ничего больше. Исключение: список ZHDUT_VHOD.
-Часть написали, а она осталась в списке ожидания: это тоже ошибка.
+6. Каждая функция читает всё, что архитектура записала в её вход, и ничего больше. Исключение: скобки в таблице архитектуры.
+7. Каждая функция отдаёт всё, что архитектура записала в её выход, и ничего больше. Из прошлого цикла приходит то, что вычисляют позже.
+8. Каждый сигнал реестра есть в программе.
+9. Имя числа реестра программа не даёт переменной.
+Часть написали, а она осталась среди ожидающих: это тоже ошибка.
 Смысл имени машина не проверяет: одно имя с двумя значениями ищет человек по описаниям реестра.
 """
 import os, re, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
+sys.path.insert(0, TUT)
+from architecture_check import FUNKTSII, PLATA, cherez_izmerenie, prochitat_svyazi, vhod_vyhod
+
 KOD = os.path.join(TUT, '..', 'firmware', 'core', 'src', 'safety')
 beda = []
 
@@ -131,27 +138,19 @@ for n, _, _ in konstanty:
         beda.append(f'names_check.py: {n} уже используют, убрать из ZHDUT_CHISLA')
 beda += [f'names_check.py: {n} нет в limits.rs, убрать из ZHDUT_CHISLA' for n in sorted(zhdut - {k for k, _, _ in konstanty})]
 
-# 6. что читает каждая функция
-ZHDUT_VHOD = {
-    ('измерение', 'external_request_pct'): 'круиз-контроль', ('формирование задания', 'external_request_pct'): 'круиз-контроль',
-    ('измерение', 'limit_request_pct'): 'противобуксовочная система', ('формирование задания', 'limit_request_pct'): 'противобуксовочная система',
-    ('управление', 'throttle_raw_1'): 'калибровка заслонки', ('управление', 'throttle_raw_2'): 'калибровка заслонки',
-    ('управление', 'grip_raw_1'): 'калибровка ручки газа', ('управление', 'grip_raw_2'): 'калибровка ручки газа',
-    ('защита', 'comm_status'): 'индикация и связь', ('защита', 'cycle_late_count'): 'слой платы',
-    ('защита', 'monitor_question'): 'слой платы', ('защита', 'self_test_status'): 'слой платы',
-}
-FUNKTSII = {'измерение': 'measurement', 'формирование задания': 'setpoint', 'управление': 'control', 'защита': 'protection'}
+# 6. что читает каждая функция. Скобки в таблице архитектуры: эту переменную функция пока не читает
+svyazi = prochitat_svyazi(beda)
+zhdut_vhod = {(f, n) for n, s in svyazi.items() for f in s.berut if f in s.zhdut}
+FAYLY = {'измерение': 'measurement', 'формирование задания': 'setpoint', 'управление': 'control', 'защита': 'protection'}
 PRIZNAK = {f'{o}_{d}_valid': f'{o}_{d}_pct' for o in ('position', 'grip') for d in ('main', 'backup')}  # недостоверный датчик: значения нет
-vhod = {c[0]: (set(re.findall(r'`(\w+)`', c[1])), set(re.findall(r'`(\w+)`', c[2])))
-        for c in tablica(doc('architecture.ru.md').split('### Переменные между функциями')[1].split('\n##')[0]) if c[0] in FUNKTSII}
-signaly = set().union(*(a | b for a, b in vhod.values()))
+vhod = vhod_vyhod(svyazi)
 
 
 def chitaet(s):
     """Имена сигналов в записях вида a.b, где сигнал называется b или a_b."""
     r = set()
     for a, b in re.findall(r'(?=\b(\w+)\.(\w+)\b)', s):
-        r |= {n for n in (b, f'{a}_{b}') if n in signaly}
+        r |= {n for n in (b, f'{a}_{b}') if n in svyazi}
     return r
 
 
@@ -165,15 +164,68 @@ for tip in ('Measured', 'AxisReading'):
         metody[m] = set(re.findall(r'self\.(\w+)', s))
 for _ in metody:  # метод зовёт другой метод
     metody = {m: p | set().union(*(metody[x] for x in p & metody.keys())) for m, p in metody.items()}
-for f, imya_f in FUNKTSII.items():
-    svoi = [x for x in fayly if x.split(os.sep)[0].removesuffix('.rs') in (imya_f, 'modes' if f == 'управление' else imya_f)]
-    s = '\n'.join(kod(x) for x in svoi)
+for f, imya_f in FAYLY.items():
+    s = '\n'.join(kod(x) for x in fayly if x.split(os.sep)[0].removesuffix('.rs') == imya_f)
     r = chitaet(s) | ({'cycle'} if re.search(r'\bcycle\b', s) else set())
     for a, m in re.findall(r'(?=\b(\w+)\.(\w+)\()', s):
-        r |= {n for p in metody.get(m, ()) for n in (p, f'{a}_{p}') if n in signaly}
+        r |= {n for p in metody.get(m, ()) for n in (p, f'{a}_{p}') if n in svyazi}
     r |= {p for p, z in PRIZNAK.items() if z in r}
-    zhdut_f = {n for g, n in ZHDUT_VHOD if g == f}
+    zhdut_f = {n for g, n in zhdut_vhod if g == f}
     beda += [f'{f}: читает {n}, а в архитектуре такого входа нет' for n in sorted(r - vhod[f][0] - vhod[f][1])]
     beda += [f'{f}: вход {n} есть в архитектуре, программа его не читает' for n in sorted(vhod[f][0] - r - zhdut_f)]
-    beda += [f'names_check.py: {f} уже читает {n}, убрать из ZHDUT_VHOD' for n in sorted(zhdut_f & r)]
+    beda += [f'архитектура: {f} уже читает {n}, снять скобки' for n in sorted(zhdut_f & r)]
+
+# 7. что отдаёт каждая функция: поля её структуры. Поэтому и в программе у переменной один хозяин
+VYHOD = {PLATA: ('mod.rs', 'Inputs'), 'измерение': ('mod.rs', 'Measured'), 'формирование задания': ('mod.rs', 'Setpoint'),
+         'управление': ('mod.rs', 'ControlOutput'), 'защита': ('protection.rs', 'Verdict')}
+
+
+def polya(f, s):
+    return dict(re.findall(r'^\s*(?:pub )?(\w+): (.+?),?$', re.search(r'struct ' + s + r'(?:<[^>]*>)? \{(.*?)\n\}', kod(f), re.S)[1], re.M))
+
+
+OSI, chasti = ('position', 'grip'), polya('mod.rs', 'AxisReading')
+obshchie = {f'{o}_{c}' for c in chasti for o in OSI if any(f'{x}_{c}' in svyazi for x in OSI)}  # часть есть у обеих осей, нужна бывает одной
+lishnie = set()
+for f, (fayl, struktura) in VYHOD.items():
+    est = set()
+    for p, tip in polya(fayl, struktura).items():
+        est |= {f'{p}_{c}' for c in chasti} if tip == 'AxisReading' else {p}
+    est |= {n for n, z in PRIZNAK.items() if z in est}
+    svoi = {n for n, s in svyazi.items() if s.khozyain == f or f == 'измерение' and cherez_izmerenie(s)}
+    nado = {n for n in svoi if f not in svyazi[n].zhdut and set(svyazi[n].berut) - svyazi[n].zhdut - {f}}
+    beda += [f'{f}: должно передавать {n}, в {struktura} этого нет' for n in sorted(nado - est)]
+    beda += [f'архитектура: {f} уже передаёт {n}, снять скобки' for n in sorted(est & svoi - nado)]
+    lishnie |= {(f, n) for n in est - svoi - obshchie}
+# из прошлого цикла приходит то, что вычисляет функция, которая работает позже
+pozzhe = lambda s, f: f in FUNKTSII and s.khozyain in FUNKTSII and f not in s.zhdut and FUNKTSII.index(f) < FUNKTSII.index(s.khozyain)
+nado, est = {n for n, s in svyazi.items() if any(pozzhe(s, f) for f in s.berut)}, set(polya('mod.rs', 'Previous'))
+beda += [f'mod.rs: в Previous {"нет" if n in nado else "лишнее"} {n}' for n in sorted(nado ^ est)]
+
+# 8. каждый сигнал реестра есть в программе: своим именем, через точку или как тип
+zmeya = lambda s: re.sub(r'(?<!^)(?=[A-Z])', '_', s).lower()
+est = set(re.findall(r'\b[a-z_]\w*\b', vse)) | {f'{a}_{b}' for a, b in re.findall(r'(?=\b(\w+)\.(\w+)\b)', vse)} | PRIZNAK.keys()
+for tip, telo in re.findall(r'\b(?:struct|enum) (\w+)(?:<[^>]*>)? \{(.*?)\n\}', vse, re.S):
+    est |= {zmeya(tip)} | {f'{zmeya(tip)}_{p}' for p in re.findall(r'^\s*(?:pub )?(\w+):', telo, re.M)}
+signaly = [(n, c) for c in tablica(reestr.split('## Сигналы')[1].split('\n## ')[0]) if len(c) == 5 for n in re.findall(r'`(\w+)`', c[1])]
+if len(signaly) < 90:
+    beda.append(f'реестр: прочитано только {len(signaly)} сигналов, проверка сломана')
+for n, c in signaly:
+    s = svyazi.get(n)
+    zhdyot = s and (s.khozyain in s.zhdut or set(s.berut) <= s.zhdut)
+    if n not in est and not zhdyot and '**удалить' not in c[2]:
+        lishnie.add(('реестр', n))
+
+# 9. имя числа строчными буквами означало бы в программе другую величину
+beda += [f'{n.lower()}: так в реестре называется число, а в программе это переменная' for n, _, _ in konstanty if re.search(r'\b' + n.lower() + r'\b', vse)]
+
+# Разошлись, но решает владелец проекта
+ZHDUT_SOGLASIYA = {
+    ('реестр', 'feedforward_v'): 'удалить: новый регулятор её не вычисляет', ('реестр', 'feedback_v'): 'удалить: то же',
+    ('реестр', 'integral_v'): 'удалить: то же', ('измерение', 'grip_measured_now'): 'вписать в таблицу архитектуры',
+    ('измерение', 'position_measured_now'): 'та же часть у заслонки, её никто не берёт',
+    (PLATA, 'throttle_profile_status'): 'хозяин слой платы, а не измерение', (PLATA, 'grip_profile_status'): 'то же',
+}
+beda += [f'{f}: {n} нет в {"программе" if f == "реестр" else "архитектуре"}' for f, n in sorted(lishnie - ZHDUT_SOGLASIYA.keys())]
+beda += [f'names_check.py: {f}, {n}: уже сходится, убрать из ZHDUT_SOGLASIYA' for f, n in sorted(ZHDUT_SOGLASIYA.keys() - lishnie)]
 sys.exit('\n'.join(beda) or 0)

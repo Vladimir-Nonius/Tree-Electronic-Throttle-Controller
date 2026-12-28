@@ -10,21 +10,32 @@
 import base64, html, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-# Главы по порядку: якорь, файл, о чём.
-GLAVY = [
-    ('contract', 'contract.ru.md', 'что главнее всего: кто что обязан защите'),
-    ('plan', 'plan.ru.md', 'что сделано и что дальше'),
-    ('architecture', 'architecture.ru.md', 'из каких частей состоит программа'),
-    ('glossary', 'glossary.ru.md', 'одно слово, одно значение'),
-    ('variables', 'variables.ru.md', 'все имена, символы и числа'),
-    ('faults', 'faults.ru.md', 'что проверяет защита и что она делает'),
-    ('requirements', 'requirements.ru.md', 'что обязан делать контроллер, по номерам'),
-    ('control', 'control.ru.md', 'какой режим действует и какое напряжение подать'),
-    ('regulator', 'regulator.ru.md', 'как регулятор ведёт заслонку за заданием'),
-    ('calibration', 'calibration.ru.md', 'как контроллер сам измеряет параметры заслонки'),
-    ('decisions', 'decisions.ru.md', 'проблема, варианты, решение, проверка'),
-    ('pravila', '../PRAVILA.md', 'порядок внесения изменений в проект'),
+# Части книжки и главы по порядку: якорь, файл, о чём.
+CHASTI = [
+    ('Начать отсюда', [
+        ('overview', 'overview.ru.md', 'что это, как работает, что готово, где что лежит'),
+    ]),
+    ('Читать по порядку', [
+        ('contract', 'contract.ru.md', 'что главнее всего: кто что обязан защите'),
+        ('architecture', 'architecture.ru.md', 'из каких частей состоит программа'),
+        ('control', 'control.ru.md', 'какой режим действует и какое напряжение подать'),
+        ('regulator', 'regulator.ru.md', 'как регулятор ведёт заслонку за заданием'),
+        ('calibration', 'calibration.ru.md', 'как контроллер сам измеряет параметры заслонки'),
+    ]),
+    ('Заглядывать с вопросом', [
+        ('glossary', 'glossary.ru.md', 'одно слово, одно значение'),
+        ('variables', 'variables.ru.md', 'все имена, символы и числа'),
+        ('faults', 'faults.ru.md', 'что проверяет защита и что она делает'),
+        ('requirements', 'requirements.ru.md', 'что обязан делать контроллер, по номерам'),
+        ('decisions', 'decisions.ru.md', 'проблема, варианты, решение, проверка'),
+        ('plan', 'plan.ru.md', 'что сделано и что дальше'),
+        ('pravila', '../PRAVILA.md', 'порядок внесения изменений в проект'),
+    ]),
 ]
+
+
+def glavy():
+    return [g for _, chast in CHASTI for g in chast]
 
 STIL = """
 @page { size: A4; margin: 0 }
@@ -44,7 +55,7 @@ table { border-collapse: collapse; width: 100%; font-size: 9.2pt; line-height: 1
 th { text-align: left; background: #e8eff6; border-bottom: 0.4mm solid #5b7da3 }
 th, td { padding: 1.5mm 2.2mm; vertical-align: top } td { border-bottom: 0.2mm solid #d5dde5 }
 img { max-width: 100%; max-height: 215mm; display: block; margin: 1mm auto 3mm }
-.oblozhka { padding-top: 62mm } .oblozhka h1 { font-size: 34pt; margin-bottom: 2mm } .oblozhka p { font-size: 13pt; color: #51606e }
+.oblozhka { padding-top: 36mm } .oblozhka h1 { font-size: 34pt; margin-bottom: 2mm } .oblozhka p { font-size: 13pt; color: #51606e }
 .oblozhka table { margin-top: 16mm; font-size: 11pt } .oblozhka .otkuda { margin-top: 12mm; font-size: 9pt; color: #7a8794 }
 """
 
@@ -113,7 +124,7 @@ def stroka(s, glava, papka):
         if '://' in kuda:
             return f'<a href="{html.escape(kuda)}">{tekst}</a>'
         fayl, _, mesto = kuda.partition('#')
-        for imya, f, _ in GLAVY:
+        for imya, f, _ in glavy():
             if os.path.normpath(os.path.join(papka, fayl)) == os.path.normpath(os.path.join(TUT, f)):
                 return f'<a href="#{imya}{"-" + mesto if mesto else ""}">{tekst}</a>'
         return tekst
@@ -183,12 +194,15 @@ def knizhka():
     git = lambda *a: subprocess.run(['git', '-C', TUT, *a], capture_output=True, text=True).stdout.strip()
     versiya = f"{git('rev-parse', '--abbrev-ref', 'HEAD')} {git('describe', '--always', '--dirty=, есть правки не в git')}"
     kogda = time.strftime('%d.%m.%Y')
-    soderzhanie = ''.join(
-        f'<tr><td><b><a href="#{y}">{html.escape(open(os.path.join(TUT, f), encoding="utf-8").readline()[2:].strip())}</a></b></td><td>{o}</td><td data-glava="g-{y}"></td></tr>'
-        for y, f, o in GLAVY)
+    soderzhanie = ''
+    for chast, spisok in CHASTI:
+        soderzhanie += f'<tr><th colspan="3">{chast}</th></tr>' if chast else ''
+        for y, f, o in spisok:
+            imya = html.escape(open(os.path.join(TUT, f), encoding='utf-8').readline()[2:].strip())
+            soderzhanie += f'<tr><td><b><a href="#{y}">{imya}</a></b></td><td>{o}</td><td data-glava="g-{y}"></td></tr>'
     telo = [f'<div class="list"><div class="oblozhka"><h1>TETC</h1><p>Архитектура электронного газа</p><table><tbody>{soderzhanie}</tbody></table>'
             f'<p class="otkuda">Напечатано {kogda} из {versiya}. Правится не здесь, а в файлах .md в папке docs.</p></div></div>']
-    for y, f, _ in GLAVY:
+    for y, f, _ in glavy():
         p = os.path.normpath(os.path.join(TUT, f))
         telo.append(f'<section id="g-{y}" data-yakor="{y}">{v_html(open(p, encoding="utf-8").read(), y, os.path.dirname(p))}</section>')
     return (f'<!doctype html><html lang="ru"><meta charset="utf-8"><title>TETC</title>'
@@ -240,7 +254,7 @@ class Firefox:
 def main():
     kuda = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(TUT, 'TETC.pdf'))
     if len(sys.argv) > 2:
-        GLAVY[:] = [(f'b{i}', os.path.abspath(f), '') for i, f in enumerate(sys.argv[2:])]
+        CHASTI[:] = [('', [(f'b{i}', os.path.abspath(f), '') for i, f in enumerate(sys.argv[2:])])]
     papka = tempfile.mkdtemp(prefix='tetc-pdf-')
     ff = None
     try:
