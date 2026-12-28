@@ -20,12 +20,7 @@ shag "файлы не больше 5 МБ"              netu sh -c "tr '\n' '\0'
 # личное: общие приметы и свой список, который лежит вне репозитория, по одной на строку
 { printf '%s\n' '@gmail' '@yandex' '@mail\.ru' '/home/[a-z]'; cat ~/.config/tetc-lichnoe 2>/dev/null; } > "$L/lichnoe"
 shag "без личного"                       netu sh -c "tr '\n' '\0' < '$L/vse' | xargs -0 grep -naHE -f '$L/lichnoe' | grep -v '^proverit.sh:' | cut -c1-120 | grep ."
-shag "ссылки в бумагах живые"            python3 -I - "$L/vse" <<'PY'
-import os, re, sys
-bad = [f'{f}: {a}' for f in open(sys.argv[1]).read().split('\n') if f.endswith('.md') and os.path.exists(f)
-       for a in re.findall(r'\]\(([^)#]+?)(?:#[^)]*)?\)', open(f).read()) if '://' not in a and not os.path.exists(os.path.join(os.path.dirname(f), a))]
-sys.exit('\n'.join(bad) or 0)
-PY
+shag "ссылки в бумагах живые"            python3 -I docs/links_check.py "$L/vse"
 shag "реестр переменных сходится с кодом" python3 -I docs/variables_check.py
 shag "архитектура, схема, требования и реестр совпадают" python3 -I docs/architecture_check.py
 shag "язык документов по словарю"         python3 -I docs/language_check.py
