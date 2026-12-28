@@ -361,4 +361,24 @@ mod tests {
             assert_eq!((check.finished(), check.result.travel_incomplete), (finished, incomplete), "{total_ms} мс");
         }
     }
+
+    /// STRT-23: этап 3 закончился при исправной сети, затем водитель нажал стартер, а заслонка так и не закрылась. Неполный ход
+    /// нашли до просадки: он остаётся. Ход был полный: просадка ничего не добавляет. Проверка заканчивается сама, через
+    /// 100 мс этапа 5, или раньше выходит её срок, 1200 мс.
+    #[test]
+    fn a_supply_dip_keeps_what_was_found() {
+        for (position_pct, travel_incomplete) in [(80.0, true), (98.1, false)] {
+            for (total_ms, ends_ms) in [(500, 602), (1150, 1200)] {
+                let mut check = StartCheck { total_ms, ..at_stage(Stage::Open, START_OPEN_TIME_MS - 1) };
+                check.step(&measured(position_pct, StartKind::None), 0);
+                let found = StartCheckResult { travel_incomplete, ..StartCheckResult::default() };
+                assert_eq!((check.stage, check.result), (Stage::SpringClose, found));
+                let dipped = Measured { supply_v: 8.0, ..measured(position_pct, StartKind::None) };
+                while !check.finished() {
+                    check.step(&dipped, 0);
+                }
+                assert_eq!((check.total_ms, check.result), (ends_ms, found), "{position_pct} %");
+            }
+        }
+    }
 }

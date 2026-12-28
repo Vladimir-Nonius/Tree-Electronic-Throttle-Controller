@@ -105,7 +105,7 @@ impl PositionController {
         let friction_share = self.friction.overcome(state, self.travel.travel_direction, &setpoint, &error, inputs);
         let voltage = self.motor_voltage(profile, state, &setpoint, &error, friction_share, inputs);
         self.adapt_motor_gain(profile, &setpoint, &error, friction_share, &voltage, inputs);
-        voltage.request_v
+        voltage.motor_voltage_request_v
     }
 
     /// Начать с действительного положения заслонки, поэтому рывка нет (CTRL-03). k_m и g сохраняются.
@@ -121,10 +121,10 @@ impl PositionController {
     fn smooth_setpoint(&mut self, profile: &ThrottleProfile, inputs: &PositionControllerInputs) -> SmoothSetpoint {
         let spare_v = inputs.supply_v - self.motor_gain * self.holding_max_v;
         let volts_per_speed = profile.back_emf + self.motor_gain * profile.viscosity;
-        let rate_limit_pct_s = limit(SPEED_SHARE * spare_v / volts_per_speed, SETPOINT_RATE_MIN, SETPOINT_RATE_MAX);
+        let setpoint_rate_limit_pct_s = limit(SPEED_SHARE * spare_v / volts_per_speed, SETPOINT_RATE_MIN, SETPOINT_RATE_MAX);
         // закрывать помогает пружина: даже при просевшей сети этот предел не меньше её скорости (CTRL-27)
-        let closing_limit_pct_s = rate_limit_pct_s.max(inputs.spring_closing_speed_pct_s.unwrap_or(0.0));
-        self.filter.step(inputs.setpoint_pct, rate_limit_pct_s, closing_limit_pct_s, self.motor_delay_ms)
+        let closing_limit_pct_s = setpoint_rate_limit_pct_s.max(inputs.spring_closing_speed_pct_s.unwrap_or(0.0));
+        self.filter.step(inputs.setpoint_pct, setpoint_rate_limit_pct_s, closing_limit_pct_s, self.motor_delay_ms)
     }
 
     /// Шаг 2. Вычислить ошибку: насколько заслонка отличается от задания, на которое она уже успела ответить.
@@ -152,14 +152,15 @@ impl PositionController {
         };
         let cogging_known = profile.cogging_period_pct != 0.0;
         let cogging_comp_v = if at_stop || !cogging_known { 0.0 } else { self.cogging_comp_v(profile, inputs) };
-        let motion_v = profile.inertia * setpoint.accel_pct_s2
+        let motion_voltage_v = profile.inertia * setpoint.accel_pct_s2
             + profile.viscosity * setpoint.rate_pct_s
             + self.spring_comp_v
             + cogging_comp_v;
         let correction_v =
             if at_stop { 0.0 } else { profile.friction_at(setpoint.filt_pct) * friction_share + self.position_gain * error.pct };
-        let request_v = self.motor_gain * (motion_v + correction_v) + profile.back_emf * setpoint.rate_pct_s;
-        Voltage { motion_v, request_v }
+        let motor_voltage_request_v =
+            self.motor_gain * (motion_voltage_v + correction_v) + profile.back_emf * setpoint.rate_pct_s;
+        Voltage { motion_voltage_v, motor_voltage_request_v }
     }
 
     /// C_a: магниты мотора там, где заслонка окажется через время задержки. На большой скорости их не компенсируют.
@@ -184,7 +185,7 @@ impl PositionController {
         let accel_v = profile.inertia * setpoint.accel_pct_s2;
         self.steady_ms = if accel_v.abs() < ADAPT_ACCEL_MAX_V { self.steady_ms.saturating_add(1) } else { 0 };
         let steady = self.steady_ms >= ADAPT_STEADY_MS;
-        let within_limits = (inputs.motor_voltage_min_v..=inputs.motor_voltage_max_v).contains(&voltage.request_v);
+        let within_limits = (inputs.motor_voltage_min_v..=inputs.motor_voltage_max_v).contains(&voltage.motor_voltage_request_v);
         let moves = setpoint.rate_pct_s.abs() > ADAPT_SPEED_MIN;
         let far_from_stops = setpoint.filt_pct > ADAPT_POS_MIN && setpoint.filt_pct < ADAPT_POS_MAX;
         if !(steady && within_limits && moves && far_from_stops && error.pct.abs() < ADAPT_ERROR_MAX) {
@@ -192,7 +193,7 @@ impl PositionController {
         }
         let friction_v = profile.friction_at(setpoint.filt_pct);
         let direction = sign(setpoint.rate_pct_s);
-        let expected_v = voltage.motion_v + friction_v * direction;
+        let expected_v = voltage.motion_voltage_v + friction_v * direction;
         let added_v = self.motor_gain * (friction_v * (friction_share - direction) + self.position_gain * error.pct);
         let weight = expected_v / (expected_v * expected_v + ADAPT_VOLTAGE_V * ADAPT_VOLTAGE_V);
         let gain = self.motor_gain + CYCLE_S / ADAPT_TIME_S * added_v * weight;
@@ -215,9 +216,9 @@ fn sign(value: f32) -> f32 {
 #[derive(Clone, Copy, Debug)]
 struct Voltage {
     /// P: напряжение движения без трения.
-    motion_v: f32,
-    /// `motor_voltage_request_v`.
-    request_v: f32,
+    motion_voltage_v: f32,
+    /// Напряжение, которое требует регулятор, до ограничения.
+    motor_voltage_request_v: f32,
 }
 
 /// Ошибка положения, выход шага 2.
@@ -277,15 +278,15 @@ impl SetpointFilter {
         }
     }
 
-    /// `rate_limit_pct_s` и `closing_limit_pct_s`: v_max и v_c, пределы скорости при открывании и при закрывании.
+    /// `setpoint_rate_limit_pct_s` и `closing_limit_pct_s`: v_max и v_c, пределы скорости при открывании и при закрывании.
     fn step(
         &mut self,
         setpoint_pct: f32,
-        rate_limit_pct_s: f32,
+        setpoint_rate_limit_pct_s: f32,
         closing_limit_pct_s: f32,
         motor_delay_ms: f32,
     ) -> SmoothSetpoint {
-        let (lowest_step, highest_step) = (-closing_limit_pct_s * CYCLE_S, rate_limit_pct_s * CYCLE_S);
+        let (lowest_step, highest_step) = (-closing_limit_pct_s * CYCLE_S, setpoint_rate_limit_pct_s * CYCLE_S);
         self.setpoint_limited_pct += limit(setpoint_pct - self.setpoint_limited_pct, lowest_step, highest_step);
         let filt_pct = self.average_three_times();
         let rate_pct_s = (filt_pct - self.setpoint_filt_pct) / CYCLE_S;
@@ -1144,7 +1145,10 @@ mod tests {
                 delayed_pct: 50.0,
                 delayed_rate_pct_s: 100.0,
             };
-            let (error, voltage) = (PositionError { pct: error_pct, pred_pct: 0.0 }, Voltage { motion_v: 2.0, request_v: 3.0 });
+            let (error, voltage) = (
+                PositionError { pct: error_pct, pred_pct: 0.0 },
+                Voltage { motion_voltage_v: 2.0, motor_voltage_request_v: 3.0 },
+            );
             assert!(!controller.gain_at_limit());
             for _ in 0..60_000 {
                 controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
@@ -1193,7 +1197,8 @@ mod tests {
                 delayed_pct: 50.0,
                 delayed_rate_pct_s: 100.0,
             };
-            let (error, voltage) = (PositionError { pct: 1.0, pred_pct: 1.0 }, Voltage { motion_v: 2.0, request_v: 3.0 });
+            let (error, voltage) =
+                (PositionError { pct: 1.0, pred_pct: 1.0 }, Voltage { motion_voltage_v: 2.0, motor_voltage_request_v: 3.0 });
             let before = controller.motor_gain;
             controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
             controller.motor_gain != before
