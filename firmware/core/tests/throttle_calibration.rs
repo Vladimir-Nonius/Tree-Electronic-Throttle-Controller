@@ -5,7 +5,7 @@ use tetc_core::safety::control::throttle_calibration::cogging::{Cogging, Cogging
 use tetc_core::safety::control::throttle_calibration::free_closing::FreeClosing;
 use tetc_core::safety::control::throttle_calibration::motion_equation::{Equations, MotionNumbers, MotionWindow, VoltageCheck};
 use tetc_core::safety::control::throttle_calibration::slow_pass::SlowPassSums;
-use tetc_core::safety::{COGGING_POINTS, SensorEnds, ThrottleProfile};
+use tetc_core::safety::{COGGING_POINTS, CalibrationReason, SensorEnds, ThrottleProfile};
 
 mod live_profile;
 use live_profile::LIVE_PROFILE;
@@ -36,20 +36,20 @@ struct Expected {
 const SENSOR_1: Expected = Expected {
     sensor: 0,
     ends: SensorEnds { closed_raw: 17_874, open_raw: 55_732 },
-    friction_avg_v: 0.94675,
-    spring_v: [1.41040, 1.86068, 2.06629, 2.55084],
+    friction_avg_v: 0.95295,
+    spring_v: [1.54436, 1.86068, 2.06629, 2.30196],
     spring_closing_time_ms: 109.0,
-    temporary_inertia: 8.10132e-05,
+    temporary_inertia: 7.59926e-05,
     series: [
-        (1318, 5.88169e-05, 4.838123e-03, 0.84763, 2.5484, [0.0321, 0.0549, 0.1087, 0.0807]),
-        (1296, 6.13812e-05, 4.786305e-03, 0.85931, 2.3887, [0.0628, 0.0258, 0.1001, 0.0812]),
-        (2614, 6.02262e-05, 4.810621e-03, 0.85402, 2.4601, [0.0477, 0.0404, 0.1044, 0.0823]),
+        (1309, 5.86258e-05, 4.839655e-03, 0.84125, 2.5814, [0.0366, 0.0725, 0.1136, 0.0772]),
+        (1288, 6.14398e-05, 4.786129e-03, 0.85385, 2.3913, [0.0224, 0.0485, 0.1077, 0.0766]),
+        (2597, 6.02040e-05, 4.811416e-03, 0.84805, 2.4772, [0.0288, 0.0608, 0.1106, 0.0780]),
     ],
-    error_v: 0.06802,
-    viscosity: 7.60340e-04,
+    error_v: 0.06817,
+    viscosity: 6.53487e-04,
     cogging_period_pct: 3.46749,
     cogging_v: [
-        0.0410, 0.1470, 0.1369, 0.0765, -0.0087, -0.0601, -0.0734, -0.0490, -0.0140, 0.0042, -0.0049, 0.0069, 0.0052, -0.0720,
+        0.0410, 0.1470, 0.1369, 0.0765, -0.0087, -0.0601, -0.0735, -0.0490, -0.0140, 0.0042, -0.0049, 0.0069, 0.0052, -0.0720,
         -0.0882, -0.0475,
     ],
 };
@@ -57,21 +57,21 @@ const SENSOR_1: Expected = Expected {
 const SENSOR_2: Expected = Expected {
     sensor: 1,
     ends: SensorEnds { closed_raw: 5_934, open_raw: 53_167 },
-    friction_avg_v: 0.94719,
-    spring_v: [1.24842, 1.85896, 2.06318, 2.48692],
+    friction_avg_v: 0.95364,
+    spring_v: [1.54776, 1.85896, 2.06318, 2.30366],
     spring_closing_time_ms: 109.0,
-    temporary_inertia: 8.02237e-05,
+    temporary_inertia: 7.63624e-05,
     series: [
-        (1323, 6.07920e-05, 4.855964e-03, 0.84634, 2.2298, [0.0249, 0.0567, 0.1150, 0.0699]),
-        (1296, 6.21210e-05, 4.810973e-03, 0.85429, 2.1423, [0.0621, 0.0290, 0.1075, 0.0569]),
-        (2619, 6.15092e-05, 4.83197e-03, 0.85099, 2.1851, [0.0437, 0.0429, 0.1112, 0.0654]),
+        (1311, 6.11083e-05, 4.856972e-03, 0.83985, 2.2356, [0.0376, 0.0743, 0.1207, 0.0662]),
+        (1290, 6.22329e-05, 4.810419e-03, 0.84884, 2.1423, [0.0280, 0.0515, 0.1148, 0.0551]),
+        (2601, 6.17590e-05, 4.832752e-03, 0.84473, 2.1890, [0.0324, 0.0631, 0.1177, 0.0616]),
     ],
-    error_v: 0.06661,
-    viscosity: 7.20344e-04,
+    error_v: 0.06637,
+    viscosity: 6.28979e-04,
     cogging_period_pct: 3.45679,
     cogging_v: [
-        0.0223, 0.1512, 0.1260, 0.0473, -0.0279, -0.0636, -0.0563, -0.0391, 0.0053, -0.0042, 0.0046, 0.0118, -0.0088, -0.0579,
-        -0.0650, -0.0456,
+        0.0224, 0.1511, 0.1261, 0.0473, -0.0278, -0.0636, -0.0563, -0.0391, 0.0054, -0.0042, 0.0045, 0.0118, -0.0088, -0.0580,
+        -0.0652, -0.0456,
     ],
 };
 
@@ -101,11 +101,17 @@ fn find_stops(expected: &Expected) -> ThrottleProfile {
     ThrottleProfile { rest_pct: 0.0, spring_closing_time_ms: closed as f32, ..LIVE_PROFILE }
 }
 
-/// Шаг 2: пружина, трение и суммы для магнитов. Дальше самого высокого места прохода заслонка закрывается.
-fn pass_slowly(expected: &Expected, profile: &mut ThrottleProfile) -> Box<Cogging> {
+/// Медленный проход: положения с напряжениями и цикл, в котором заслонка была выше всего. Дальше она закрывается.
+fn recorded_pass(expected: &Expected) -> (Vec<(f32, f32)>, usize) {
     let positions = phase("петля").into_iter().map(|(raw, volts)| (expected.ends.position_pct(raw[expected.sensor]), volts));
     let pass: Vec<(f32, f32)> = positions.collect();
     let highest = (0..pass.len()).max_by(|a, b| pass[*a].0.total_cmp(&pass[*b].0)).unwrap();
+    (pass, highest)
+}
+
+/// Шаг 2: пружина, трение и суммы для магнитов.
+fn pass_slowly(expected: &Expected, profile: &mut ThrottleProfile) -> Box<Cogging> {
+    let (pass, highest) = recorded_pass(expected);
     let (mut sums, mut cogging) = (SlowPassSums::empty(), Box::new(Cogging::empty()));
     for (cycle, (position_pct, volts)) in pass.into_iter().enumerate() {
         if let Some(moving) = sums.add(position_pct, volts, cycle < highest) {
@@ -118,6 +124,25 @@ fn pass_slowly(expected: &Expected, profile: &mut ThrottleProfile) -> Box<Coggin
         assert_near("H", profile.spring_v[point], spring_v, 0.0002);
     }
     cogging
+}
+
+/// К той же записи приложена рука: две секунды она помогает открывать, и мотору нужно на 1,5 В меньше. Сначала при открывании, затем
+/// при закрывании. Сама запись проверку проходит, с рукой нет. Наибольшее отличие от F тоже посчитал Python.
+#[test]
+fn hand_on_the_throttle_is_refused() {
+    for (expected, opening_v, closing_v) in [(SENSOR_1, 0.75909, 0.71415), (SENSOR_2, 0.75446, 0.71465)] {
+        let (pass, highest) = recorded_pass(&expected);
+        for (hand_from, unevenness_v) in [(4000, opening_v), (highest + 3000, closing_v)] {
+            let mut sums = SlowPassSums::empty();
+            for (cycle, (position_pct, volts)) in pass.iter().enumerate() {
+                let hand_v = if (hand_from..hand_from + 2000).contains(&cycle) { 1.5 } else { 0.0 };
+                sums.add(*position_pct, volts - hand_v, cycle < highest);
+            }
+            let refused = sums.friction_avg_v().unwrap_err();
+            assert_eq!((refused.reason, refused.limit), (CalibrationReason::VoltageErrorLarge, 0.3));
+            assert_near("отличие от F", refused.measured, unevenness_v, 0.0003);
+        }
+    }
 }
 
 /// Шаг 3: инерция временного паспорта, затем две серии быстрых движений.

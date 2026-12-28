@@ -86,9 +86,11 @@ fn every_parameter_is_measured() {
     assert_eq!((profile.main_sensor, profile.motor_resistance_ohm), (2, 3.5));
     assert_near("x_0", profile.rest_pct, 0.0, 0.02);
     assert_near("время закрытия", profile.spring_closing_time_ms, closing_time_ms(&real), 1.0);
-    // магниты добавляют к точкам пружины до 0,05 В: доля хода в 2,5 % короче их периода
+    // магниты добавляют к точкам пружины до 0,05 В: доля хода в 2,5 % короче их периода. Ближе к упору «открыто» берут число точки
+    // 38, а сама пружина там слабеет ещё на 0,075 В
     for (point, (value, expected)) in profile.spring_v.into_iter().zip(real.spring_v).enumerate() {
-        assert_near(&format!("H, точка {point}"), value, expected, 0.08);
+        let tolerance = if point > 38 { 0.08 + 0.075 } else { 0.08 };
+        assert_near(&format!("H, точка {point}"), value, expected, tolerance);
     }
     assert_near("F", profile.friction_avg_v, real.friction_avg_v, 0.03 * real.friction_avg_v);
     assert_near("J", profile.inertia, real.inertia, 0.03 * real.inertia);
@@ -275,6 +277,60 @@ fn disturbed_motion_is_refused() {
     assert_refused(refusal(sticky, undisturbed), TimeIsUp, 60_001.0, 0.0, 60_000.0, 2);
 }
 
+/// Глава, «Не коснулся ли кто-нибудь заслонки». Рука две секунды толкает заслонку в медленном проходе, 1,5 В, в любую сторону.
+/// Полуразность там отличается от F на половину этого, 0,75 В, и пружина в паспорте ошиблась бы так же. Проход идёт 9,7 с вверх,
+/// 0,3 с стоит и 9,6 с вниз.
+#[test]
+fn hand_in_the_slow_pass_is_refused() {
+    for hand_v in [1.5, -1.5] {
+        for from_ms in [500, 3000, 7500, 11_000, 14_000, 17_500] {
+            let refused = refusal(
+                |_| {},
+                |bike, step, ms| {
+                    bike.hand_v = if step == 2 && (from_ms..from_ms + 2000).contains(&ms) { hand_v } else { 0.0 };
+                },
+            );
+            assert_refused(refused, VoltageErrorLarge, 0.75, 0.03, 0.3, 2);
+        }
+    }
+}
+
+/// Глава, «Шаг 3. Быстрые движения»: почему крайние точки ΔH это 15 и 85 %, а у упоров её нет. Слабую руку, 0,5 В, проверка
+/// неровного трения не видит: полуразность меняется на 0,25 В при пределе 0,3. Рука две секунды толкает заслонку у нижнего упора,
+/// при открывании или при закрывании, и паспорт принимают. Пружина в нём ошибается не больше, чем толкала рука. Мотоцикл проходит
+/// стартовую проверку, и отпущенная заслонка закрывается.
+///
+/// Точки ближе к упорам, где уравнений нет, дали бы ошибку 0,67 В. Поправка, продолженная до упора без изменения, дала бы сразу
+/// после старта ложные коды 31 и 37.
+#[test]
+fn weak_hand_does_not_keep_the_throttle_open() {
+    for hand_v in [0.5, -0.5] {
+        for from_ms in [1000, 1700, 16_700, 17_500] {
+            let mut bike = calibrating(|_| {});
+            let done = finish(&mut bike, |bike, step, ms| {
+                bike.hand_v = if step == 2 && (from_ms..from_ms + 2000).contains(&ms) { hand_v } else { 0.0 };
+            });
+            let hand = format!("рука {hand_v} В с {from_ms} мс");
+            let Some(profile) = done.profile else { panic!("{hand}: {:?}", done.status) };
+            for (point, (value, real)) in profile.spring_v.into_iter().zip(bike.real.spring_v).enumerate().take(36) {
+                assert_near(&format!("{hand}, H, точка {point}"), value, real, hand_v.abs());
+            }
+            bike.inputs.throttle_profile = Box::leak(Box::new(profile));
+            start_the_engine(&mut bike);
+            for grip in [20.0, 60.0, 95.0] {
+                bike.grip = grip;
+                bike.run(500);
+                bike.grip = 0.0;
+                bike.run(1000);
+                // до `closed_release_pct`, 0,6 %, регулятор считает, что заслонка на упоре. Ещё 0,05 % это шум датчика. Столько
+                // же остаётся и у исправной заслонки с настоящими числами в паспорте
+                assert!(bike.throttle <= limits::CLOSED_RELEASE_PCT + 0.05, "{hand}, ручка {grip}: {}", bike.throttle);
+                assert_eq!((bike.last.mode, bike.codes()), (Mode::Normal, vec![]), "{hand}, ручка {grip}");
+            }
+        }
+    }
+}
+
 /// CAL-05. Первая серия закончилась, и заслонка изменилась. Через 3,7 с от начала шага 3 задание стоит и ждёт второй серии.
 #[test]
 fn second_series_checks_the_first() {
@@ -304,12 +360,12 @@ fn long_motor_delay_is_refused() {
     assert!((6.5..7.7).contains(&rejection.measured), "{rejection:?}");
 }
 
-/// CAL-20. Сеть просела ниже 10 В, или её измерение недостоверно: ниже 3 В и выше 20 В.
+/// CAL-20. Сеть просела ниже 10 В, или её измерение недостоверно: ниже 3 В и выше 20 В. Предел назван тот, который нарушен.
 #[test]
 fn low_supply_is_refused() {
-    for (supply_v, bad_step) in [(9.9, 1), (9.9, 4), (2.9, 2), (20.1, 3)] {
+    for (supply_v, limit, bad_step) in [(9.9, 10.0, 1), (9.9, 10.0, 4), (2.9, 10.0, 2), (20.1, 20.0, 3)] {
         let refused = refusal(|_| {}, |bike, step, _| bike.inputs.supply_v = if step == bad_step { supply_v } else { 13.0 });
-        assert_refused(refused, SupplyLow, supply_v, 0.0, 10.0, bad_step);
+        assert_refused(refused, SupplyLow, supply_v, 0.0, limit, bad_step);
     }
     assert_eq!(finish(&mut calibrating(|bike| bike.inputs.supply_v = 10.1), undisturbed).status, CalibrationStatus::Accepted);
 }
@@ -366,10 +422,12 @@ fn lost_profile_does_not_stop_the_calibration() {
 /// зажигание: причины нет. Дальше управление ждёт старта, и ехать можно с прежним паспортом (CAL-06).
 #[test]
 fn mode_selection_interrupts_the_calibration() {
-    let engine_turns = |measured| CalibrationStatus::Rejected(Rejection { reason: EngineTurns, measured, limit: 50.0 });
-    let events: [(CalibrationStatus, u32, Event); 4] = [
-        (engine_turns(51.0), 1, |bike| bike.inputs.engine_rpm = 51.0),
-        (engine_turns(0.0), 1, |bike| bike.inputs.ecu_age_ms = 501),
+    let engine_turns = CalibrationStatus::Rejected(Rejection { reason: EngineTurns, measured: 51.0, limit: 50.0 });
+    let engine_unknown = CalibrationStatus::Rejected(Rejection { reason: EngineUnknown, measured: 0.0, limit: 0.0 });
+    let events: [(CalibrationStatus, u32, Event); 5] = [
+        (engine_turns, 1, |bike| bike.inputs.engine_rpm = 51.0),
+        (engine_unknown, 1, |bike| bike.inputs.ecu_age_ms = 501),
+        (engine_unknown, 1, |bike| bike.inputs.engine_rpm = f32::NAN),
         (CalibrationStatus::None, 1, |bike| bike.inputs.human_command = HumanCommand::Stop),
         (CalibrationStatus::None, 51, |bike| bike.inputs.ignition_on = false),
     ];
@@ -463,6 +521,15 @@ fn ends_do_not_depend_on_the_sensor_supply() {
     }
 }
 
+/// Включить зажигание. Стартовая проверка проходит с новым паспортом весь ход, кодов нет, затем человек запускает двигатель.
+fn start_the_engine(bike: &mut Bike) {
+    bike.key_on_and_wake();
+    let check_ms = bike.wait(1200, |bike| bike.last.mode == Mode::Normal);
+    assert!(check_ms > 300 && bike.codes().is_empty(), "{check_ms} мс, {:?}", bike.codes());
+    bike.inputs.engine_rpm = 3000.0;
+    bike.run(300);
+}
+
 /// Первое включение, паспортов нет. Человек калибрует заслонку, затем ручку, снова включает зажигание. Стартовая проверка
 /// проходит с новыми паспортами весь ход, и мотоцикл едет: заслонка идёт за ручкой, кодов нет.
 #[test]
@@ -493,12 +560,7 @@ fn from_the_first_start_to_the_road() {
     bike.run(500);
     assert_eq!((bike.last.mode, bike.codes()), (Mode::Off, vec![])); // без нового старта не едем
 
-    bike.key_on();
-    bike.wait(20, |bike| bike.last.mode == Mode::StartCheck);
-    let check_ms = bike.wait(1200, |bike| bike.last.mode == Mode::Normal);
-    assert!(check_ms > 300 && bike.codes().is_empty(), "{check_ms} мс, {:?}", bike.codes());
-    bike.inputs.engine_rpm = 3000.0;
-    bike.run(300);
+    start_the_engine(&mut bike);
     for grip in [30.0, 90.0, 10.0, 60.0, 95.0, 45.0] {
         bike.grip = grip;
         bike.run(500);

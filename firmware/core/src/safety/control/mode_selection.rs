@@ -69,7 +69,7 @@ impl ModeSelection {
             self.interrupt_calibration(fault_found(codes));
             self.wait_for_start() // 4 и 6
         } else if self.calibration.is_some() && !measured.calibration_allowed() {
-            self.interrupt_calibration(Some(engine_turns(measured)));
+            self.interrupt_calibration(Some(engine_rejection(measured)));
             self.wait_for_start() // 7, CAL-10
         } else if let Some(calibration) = self.calibration {
             calibration // 8
@@ -125,9 +125,13 @@ impl ModeSelection {
     }
 }
 
-/// Во время калибровки появились обороты, или они недостоверны (CAL-10).
-fn engine_turns(measured: &Measured) -> Rejection {
-    Rejection { reason: CalibrationReason::EngineTurns, measured: measured.engine_rpm, limit: CALIBRATION_MAX_RPM }
+/// Во время калибровки появились обороты (CAL-10). Недостоверным оборотам верить нельзя, поэтому называют не их, а молчание ЭБУ.
+fn engine_rejection(measured: &Measured) -> Rejection {
+    if measured.engine_rpm_valid {
+        Rejection { reason: CalibrationReason::EngineTurns, measured: measured.engine_rpm, limit: CALIBRATION_MAX_RPM }
+    } else {
+        Rejection { reason: CalibrationReason::EngineUnknown, measured: 0.0, limit: 0.0 }
+    }
 }
 
 #[cfg(test)]
@@ -166,14 +170,17 @@ mod tests {
     }
 
     /// CAL-15. Калибровку прервали строки 4–7: причина названа в том же цикле и больше не повторяется. Кодов несколько: называют
-    /// код с наибольшим уровнем. Строка 1 причины не называет, калибровка без событий продолжается.
+    /// код с наибольшим уровнем. Обороты недостоверны: называют не их число, а молчание ЭБУ. Строка 1 причины не называет,
+    /// калибровка без событий продолжается.
     #[test]
     fn interrupted_calibration_has_a_reason() {
         let calm = measured(20.0, StartKind::None);
         let key_off = Measured { ignition_on: false, ..calm };
         let engine_turns = Measured { engine_rpm: 80.0, ..calm };
+        let ecu_silent = Measured { engine_rpm_valid: false, ..engine_turns };
         let fault = |code| Some(Rejection { reason: CalibrationReason::FaultFound, measured: code, limit: 0.0 });
         let engine = Some(Rejection { reason: CalibrationReason::EngineTurns, measured: 80.0, limit: 50.0 });
+        let unknown = Some(Rejection { reason: CalibrationReason::EngineUnknown, measured: 0.0, limit: 0.0 });
         for (input, level, codes, time_is_up, mode, expected) in [
             (calm, 0, &[][..], false, Mode::ThrottleCalibration, None),
             (key_off, 0, &[], false, Mode::Off, None),
@@ -181,6 +188,7 @@ mod tests {
             (calm, 3, &[23, 24], false, Mode::OpenLoopClosing, fault(23.0)),
             (calm, 3, &[23], true, Mode::Off, fault(23.0)),
             (engine_turns, 0, &[], false, Mode::Off, engine),
+            (ecu_silent, 0, &[], false, Mode::Off, unknown),
         ] {
             let (mut selection, mut situation) = riding();
             selection.start_calibration(Mode::ThrottleCalibration);

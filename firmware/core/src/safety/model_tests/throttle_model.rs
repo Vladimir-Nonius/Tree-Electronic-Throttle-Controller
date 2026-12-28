@@ -59,7 +59,7 @@ impl Bike {
         for step in 0..STEPS {
             let cycles_ago = (self.real.motor_delay_ms - step as f32 / STEPS as f32).ceil() as usize;
             let motor = motor_v.map_or(0.0, |_| self.motor_voltages[cycles_ago] - self.real.back_emf * self.speed);
-            self.accelerate(motor - self.spring_v() - self.magnets_v() - self.real.viscosity * self.speed);
+            self.accelerate(motor + self.hand_v - self.spring_v() - self.magnets_v() - self.real.viscosity * self.speed);
         }
     }
 

@@ -151,11 +151,9 @@ impl ThrottleCalibration {
     fn check_conditions(&mut self, measured: &Measured, fault_codes: FaultCodes, raw: [u16; 2]) -> Result<(), Rejection> {
         check_faults(fault_codes)?;
         if !measured.supply_valid || measured.supply_v < START_SUPPLY_MIN_V {
-            return Err(Rejection {
-                reason: CalibrationReason::SupplyLow,
-                measured: measured.supply_v,
-                limit: START_SUPPLY_MIN_V,
-            });
+            // недостоверна и слишком большая сеть, она нарушает другой предел
+            let limit = if measured.supply_v > SUPPLY_VALID_MAX_V { SUPPLY_VALID_MAX_V } else { START_SUPPLY_MIN_V };
+            return Err(Rejection { reason: CalibrationReason::SupplyLow, measured: measured.supply_v, limit });
         }
         check_range(raw)?;
         self.timer.step()

@@ -260,6 +260,7 @@ fn calibration_is_interrupted() {
     let engine_turns =
         |measured| CalibrationStatus::Rejected(Rejection { reason: CalibrationReason::EngineTurns, measured, limit: 50.0 });
     assert_eq!(interrupted(|bike| bike.inputs.engine_rpm = 80.0), engine_turns(80.0));
-    assert_eq!(interrupted(|bike| bike.inputs.ecu_age_ms = 501), engine_turns(0.0));
+    let engine_unknown = Rejection { reason: CalibrationReason::EngineUnknown, measured: 0.0, limit: 0.0 };
+    assert_eq!(interrupted(|bike| bike.inputs.ecu_age_ms = 501), CalibrationStatus::Rejected(engine_unknown));
     assert_eq!(interrupted(|bike| bike.inputs.human_command = HumanCommand::Stop), CalibrationStatus::None);
 }

@@ -22,8 +22,9 @@ const WINDOW: usize = 2 * HALF_WINDOW + 1;
 const SLOPE_CYCLES: usize = 9;
 /// Поправку δ ищут около такой задержки мотора, мс: U3(k) = U(k − 3).
 const NEAR_DELAY_MS: usize = 3;
-/// % хода: в этих точках ищут поправку пружины. Между ними прямая, за крайними крайнее значение.
-const SPRING_NODES_PCT: [f32; 4] = [4.0, 30.0, 60.0, 93.0];
+/// % хода: в этих точках ищут поправку пружины, уравнения берут только между крайними. Ближе к упорам быстрых движений нет, и
+/// поправку там измерить нечем.
+const SPRING_NODES_PCT: [f32; 4] = [15.0, 40.0, 65.0, 85.0];
 /// Доля числа уравнений: удерживает поправку пружины там, где данных нет.
 const SPRING_HOLD: f32 = 0.000_1;
 
@@ -212,12 +213,14 @@ impl Weights {
     }
 }
 
-/// Доли четырёх точек, в которых ищут поправку пружины, для этого места хода.
+/// Доли четырёх точек, в которых ищут поправку пружины, для этого места хода. Между точками прямая. За крайними поправка по прямой
+/// убывает до нуля у упора: сама H там измерена медленным проходом, а чужая поправка её испортила бы.
 fn spring_node_shares(position_pct: f32) -> [f32; 4] {
     let [node_1, node_2, node_3, node_4] = SPRING_NODES_PCT;
     let passed = |from: f32, to: f32| ((position_pct - from) / (to - from)).clamp(0.0, 1.0);
-    let (first, second, third) = (passed(node_1, node_2), passed(node_2, node_3), passed(node_3, node_4));
-    [1.0 - first, first - second, second - third, third]
+    let (rise, first, second) = (passed(0.0, node_1), passed(node_1, node_2), passed(node_2, node_3));
+    let (third, fall) = (passed(node_3, node_4), passed(node_4, 100.0));
+    [rise - first, first - second, second - third, third - fall]
 }
 
 /// Суммы метода наименьших квадратов: сами уравнения хранить не нужно.
@@ -302,7 +305,7 @@ pub struct MotionNumbers {
     pub friction_scale: f32,
     /// τ.
     pub motor_delay_ms: f32,
-    /// ΔH в точках 4, 30, 60 и 93 %.
+    /// ΔH в точках 15, 40, 65 и 85 %.
     pub spring_correction_v: [f32; 4],
 }
 
@@ -429,16 +432,16 @@ mod tests {
         equations.count()
     }
 
-    /// Между 4 и 93 % лежат 445 циклов. CAL-08: один цикл с ограниченным напряжением или с напряжением больше 0,6 · 12 = 7,2 В
+    /// Между 15 и 85 % лежат 350 циклов. CAL-08: один цикл с ограниченным напряжением или с напряжением больше 0,6 · 12 = 7,2 В
     /// входит в 29 окон, все эти уравнения не берут.
     #[test]
     fn rows_need_a_usable_voltage() {
         for opens in [true, false] {
-            assert_eq!(count_equations(opens, |_| (5.0, false)), 445);
-            assert_eq!(count_equations(opens, |cycle| (5.0, cycle == 250)), 445 - 29);
-            assert_eq!(count_equations(opens, |cycle| (if cycle == 250 { 7.3 } else { 5.0 }, false)), 445 - 29);
-            assert_eq!(count_equations(opens, |cycle| (if cycle == 250 { -7.3 } else { 5.0 }, false)), 445 - 29);
-            assert_eq!(count_equations(opens, |_| (7.1, false)), 445);
+            assert_eq!(count_equations(opens, |_| (5.0, false)), 350);
+            assert_eq!(count_equations(opens, |cycle| (5.0, cycle == 250)), 350 - 29);
+            assert_eq!(count_equations(opens, |cycle| (if cycle == 250 { 7.3 } else { 5.0 }, false)), 350 - 29);
+            assert_eq!(count_equations(opens, |cycle| (if cycle == 250 { -7.3 } else { 5.0 }, false)), 350 - 29);
+            assert_eq!(count_equations(opens, |_| (7.1, false)), 350);
         }
     }
 
@@ -573,15 +576,28 @@ mod tests {
         assert_eq!(sums(&mirrored).solve(), None);
     }
 
-    /// CAL-03. Поправки входят в H и F. Между 4 и 30 % прямая: в точке 17,5 % её доля 13,5 / 26. За 93 % крайнее значение.
+    /// CAL-03. Поправки входят в H и F. Точки таблицы 6, 16, 26 и 34 это 15, 40, 65 и 85 % хода. Между ними прямая: в точке 10,
+    /// на 25 %, получается 0,06 − 0,10 · 10 / 25, а точки 21 и 30 стоят посередине. У упоров поправки нет, в точках 3 и 37 её
+    /// половина.
     #[test]
     fn numbers_go_into_the_profile() {
         let profile = TRUE_NUMBERS.applied_to(&LIVE_PROFILE);
         assert_near(profile.friction_avg_v, 0.85 * LIVE_PROFILE.friction_avg_v, 1e-6);
         assert_eq!((profile.inertia, profile.back_emf, profile.viscosity), (7.0e-5, 5.2e-3, 0.0));
         assert_eq!(profile.motor_delay_ms, 2.4);
-        for (point, correction_v) in [(0, 0.06), (7, 0.06 - 0.10 * 13.5 / 26.0), (12, -0.04), (18, 0.03), (24, 0.10), (40, 0.02)]
-        {
+        for (point, correction_v) in [
+            (0, 0.0),
+            (3, 0.03),
+            (6, 0.06),
+            (10, 0.02),
+            (16, -0.04),
+            (21, 0.03),
+            (26, 0.10),
+            (30, 0.06),
+            (34, 0.02),
+            (37, 0.01),
+            (40, 0.0),
+        ] {
             assert_near(profile.spring_v[point] - LIVE_PROFILE.spring_v[point], correction_v, 1e-6);
         }
     }

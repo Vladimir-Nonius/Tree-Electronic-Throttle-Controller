@@ -145,11 +145,11 @@ impl FastMoves {
     }
 }
 
-/// Числа по уравнениям. Уравнений мало или решение невозможно: данных не хватило.
+/// Числа по уравнениям. Уравнений мало: называют, сколько их есть. Их хватило, а решения нет: называют ноль.
 fn solve(equations: &Equations) -> Result<MotionNumbers, Rejection> {
-    let (measured, limit, reason) = (equations.count() as f32, FAST_ROWS_MIN as f32, CalibrationReason::NotEnoughData);
-    at_least(measured, limit, reason)?;
-    equations.solve().ok_or(Rejection { reason, measured, limit })
+    let (reason, limit) = (CalibrationReason::NotEnoughData, FAST_ROWS_MIN as f32);
+    at_least(equations.count() as f32, limit, reason)?;
+    equations.solve().ok_or(Rejection { reason, measured: 0.0, limit })
 }
 
 /// Проверка чисел (CAL-05). Подтвердились ли числа первой серии на второй, совпали ли две серии и не слишком ли велика задержка
@@ -364,15 +364,15 @@ mod tests {
         panic!("серии не закончились");
     }
 
-    /// Уравнений 499, или их хватает, но все одинаковы: решения у них нет.
+    /// Уравнений 499: названо их число. Их хватает, но все одинаковы, решения у них нет: названо число 0.
     #[test]
     fn series_needs_enough_equations() {
         let row = row_with_error(0.0);
-        for count in [0, 499, 500, 1000] {
+        for (count, measured) in [(0, 0.0), (499, 499.0), (500, 0.0), (1000, 0.0)] {
             let mut equations = Equations::empty();
             (0..count).for_each(|_| equations.add(&row));
-            let (reason, measured) = (CalibrationReason::NotEnoughData, count as f32);
-            assert_eq!(solve(&equations), Err(Rejection { reason, measured, limit: 500.0 }));
+            let reason = CalibrationReason::NotEnoughData;
+            assert_eq!(solve(&equations), Err(Rejection { reason, measured, limit: 500.0 }), "{count}");
         }
     }
 }

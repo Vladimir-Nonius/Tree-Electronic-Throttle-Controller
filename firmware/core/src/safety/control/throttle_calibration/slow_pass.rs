@@ -6,7 +6,7 @@ use super::Progress;
 use super::cogging::Cogging;
 use super::temporary_controller::TemporaryController;
 use crate::safety::control::History;
-use crate::safety::control::calibration_checks::at_least;
+use crate::safety::control::calibration_checks::{at_least, at_most};
 use crate::safety::limits::*;
 use crate::safety::{CalibrationReason, Rejection, TRAVEL_POINTS};
 
@@ -103,6 +103,8 @@ const ACCELERATION_SPAN_S: f32 = 0.010;
 /// Чтобы посчитать цикл k, нужны положения от k − 9 до k + 17: столько циклов ждут первого ответа.
 const CYCLES_AHEAD: usize = 17;
 const CYCLES_NEEDED: u32 = 27;
+/// Столько соседних точек хода вместе сравнивают с F.
+const NEIGHBOURS: usize = 3;
 
 /// Расчёт шага 2: копит напряжения по точкам хода, сырых записей не хранит.
 #[derive(Clone, Copy, Debug)]
@@ -157,7 +159,8 @@ impl SlowPassSums {
         Some(moving)
     }
 
-    /// F: медиана полуразностей двух сторон (CAL-03). Точек хода мало: заслонка двигалась рывками.
+    /// F: медиана полуразностей двух сторон (CAL-03). Точек хода мало: заслонка двигалась рывками. Полуразности где-то далеки от
+    /// F: заслонки кто-то касался, тогда неверна и пружина.
     pub fn friction_avg_v(&self) -> Result<f32, Rejection> {
         let mut friction_v = [f32::INFINITY; TRAVEL_POINTS];
         let mut measured = 0_u32;
@@ -166,7 +169,10 @@ impl SlowPassSums {
             measured = measured.saturating_add(1);
         }
         at_least(measured as f32, SLOW_PASS_POINTS_MIN as f32, CalibrationReason::NotEnoughData)?;
-        Ok(median(friction_v, measured))
+        let friction_avg_v = median(friction_v, measured);
+        let unevenness_v = unevenness_v(&friction_v, measured, friction_avg_v);
+        at_most(unevenness_v, CALIBRATION_ERROR_MAX_V, CalibrationReason::VoltageErrorLarge)?;
+        Ok(friction_avg_v)
     }
 
     /// H: полусумма двух сторон в каждой точке хода (CAL-03).
@@ -180,7 +186,8 @@ impl SlowPassSums {
 
     /// U_open и U_close по точкам хода. `None`: точка не измерена.
     fn points(&self) -> impl Iterator<Item = Option<(f32, f32)>> {
-        self.opening.iter().zip(&self.closing).map(|(opening, closing)| opening.average().zip(closing.average()))
+        let sides = self.opening.iter().zip(&self.closing).enumerate();
+        sides.map(|(point, (opening, closing))| opening.average().zip(closing.average()).filter(|_| passed_whole(point)))
     }
 }
 
@@ -188,6 +195,14 @@ impl SlowPassSums {
 fn nearest_point(position_pct: f32) -> usize {
     let last_point = TRAVEL_POINTS.saturating_sub(1);
     (position_pct / 100.0 * last_point as f32 + 0.5).max(0.0) as usize
+}
+
+/// Лежит ли весь участок точки между концами прохода. У концов заслонка разворачивается, и трение там ещё не полное: по краю
+/// участка пружина и трение получились бы неверными.
+fn passed_whole(point: usize) -> bool {
+    let last_point = TRAVEL_POINTS.saturating_sub(1) as f32;
+    let place_pct = |points: f32| points / last_point * 100.0;
+    place_pct(point as f32 - 0.5) >= SLOW_PASS_LOW_PCT && place_pct(point as f32 + 0.5) <= SLOW_PASS_HIGH_PCT
 }
 
 /// Напряжения в одной точке хода и в одну сторону.
@@ -230,6 +245,15 @@ fn fill_gaps(measured: &[Option<f32>; TRAVEL_POINTS]) -> [f32; TRAVEL_POINTS] {
     filled
 }
 
+/// Насколько трение неровное: наибольшее среднее отличие трёх соседних измеренных точек от F, В. Берут по три: одна точка это
+/// четверть секунды прохода. На живой записи она отличается до 0,15 В, а среднее трёх до 0,07 В. `count`: сколько точек
+/// измерено, они стоят первыми.
+fn unevenness_v(friction_v: &[f32; TRAVEL_POINTS], count: u32, friction_avg_v: f32) -> f32 {
+    let difference_v = |point_v: &f32| (point_v - friction_avg_v).abs();
+    let neighbours = friction_v.windows(NEIGHBOURS).take((count as usize).saturating_sub(NEIGHBOURS - 1));
+    neighbours.map(|points| points.iter().map(difference_v).sum::<f32>() / NEIGHBOURS as f32).fold(0.0, f32::max)
+}
+
 /// Медиана первых `count` значений по возрастанию. Их чётное число: среднее двух средних.
 fn median(mut values: [f32; TRAVEL_POINTS], count: u32) -> f32 {
     values.sort_unstable_by(f32::total_cmp);
@@ -268,8 +292,7 @@ mod tests {
     }
 
     /// CAL-03. H это полусумма, F полуразность. Рывок с 41,25 до 46,25 % оставил без данных точки 42,5 и 45: там прямая между
-    /// 40 и 47,5 %. Последняя измеренная точка 97,5 % видела только 96,25…97 %, её середина 96,625 %. За ней то же число. Точке 0
-    /// проход с 1 % тоже не хватил.
+    /// 40 и 47,5 %. Проход от 1 до 97 % закрыл целиком точки от 2,5 до 95 %, ближе к упорам берут их числа.
     #[test]
     fn spring_and_friction() {
         let sums = passed(1.0, 97.0, 41.25..46.25);
@@ -283,12 +306,84 @@ mod tests {
             (17, chord(1.0 / 3.0)),
             (18, chord(2.0 / 3.0)),
             (19, spring_v(47.5)),
-            (39, spring_v(96.625)),
-            (40, spring_v(96.625)),
+            (38, spring_v(95.0)),
+            (39, spring_v(95.0)),
+            (40, spring_v(95.0)),
         ] {
             let value = found[point];
             assert!((value - expected).abs() < 5e-4, "точка {point}: {value}, надо {expected}");
         }
+    }
+
+    /// Глава, пункт 3. Точки 0, 97,5 и 100 % проход видит только с краю. Напряжения там другие, и в H и F они не попадают, сколько
+    /// бы циклов ни набралось.
+    #[test]
+    fn partly_passed_points_are_not_measured() {
+        let mut sums = SlowPassSums::empty();
+        for point in 0..41 {
+            let (spring_v, friction_v) = if [0, 39, 40].contains(&point) { (1.0, 0.3) } else { (2.0, 0.8) };
+            for _ in 0..1000 {
+                sums.opening[point].add(spring_v + friction_v);
+                sums.closing[point].add(spring_v - friction_v);
+            }
+        }
+        let measured: Vec<usize> = sums.points().enumerate().filter_map(|(point, voltages)| voltages.map(|_| point)).collect();
+        assert_eq!(measured, (1..=38).collect::<Vec<_>>());
+        assert!((sums.friction_avg_v().unwrap() - 0.8).abs() < 1e-4);
+        assert!(sums.spring_v().iter().all(|spring_v| (spring_v - 2.0).abs() < 1e-4), "{:?}", sums.spring_v());
+    }
+
+    /// Измерены точки 1–38, трение 0,8 В. В точках `pushed` полуразность отличается на `difference_v`.
+    fn uneven(pushed: &[(usize, f32)]) -> Result<f32, Rejection> {
+        let mut sums = SlowPassSums::empty();
+        for point in 1..39 {
+            let difference_v = pushed.iter().find(|(pushed, _)| *pushed == point).map_or(0.0, |(_, difference_v)| *difference_v);
+            for _ in 0..20 {
+                sums.opening[point].add(2.0 + 0.8 + 2.0 * difference_v);
+                sums.closing[point].add(2.0 - 0.8);
+            }
+        }
+        sums.friction_avg_v()
+    }
+
+    /// Глава, «Не коснулся ли кто-нибудь заслонки»: среднее отличие от F по трём соседним точкам, предел 0,3 В. Одной точке
+    /// прощают и 0,75 В, у двух соседних в среднем уже 0,5 В. Отличия берут по модулю: рывки в разные стороны не гасят друг друга.
+    #[test]
+    fn uneven_friction_is_refused() {
+        for (pushed, expected) in [
+            (&[][..], None),
+            (&[(20, -0.75)], None),
+            (&[(38, -0.75)], None),
+            (&[(20, 0.75), (23, 0.75)], None),
+            (&[(20, -0.75), (21, -0.75)], Some(0.5)),
+            (&[(20, 0.75), (22, 0.75)], Some(0.5)),
+            (&[(1, 0.75), (2, 0.75), (3, 0.75)], Some(0.75)),
+            (&[(36, -0.31), (37, 0.31), (38, -0.31)], Some(0.31)),
+            (&[(20, 0.29), (21, 0.29), (22, 0.29), (23, 0.29)], None),
+        ] {
+            match (uneven(pushed), expected) {
+                (Ok(friction_avg_v), None) => assert!((friction_avg_v - 0.8).abs() < 1e-5, "{pushed:?}: {friction_avg_v}"),
+                (Err(found), Some(unevenness_v)) => {
+                    assert_eq!((found.reason, found.limit), (CalibrationReason::VoltageErrorLarge, 0.3));
+                    assert!((found.measured - unevenness_v).abs() < 1e-5, "{pushed:?}: {found:?}");
+                }
+                (found, _) => panic!("{pushed:?}: {found:?}"),
+            }
+        }
+    }
+
+    /// Точку 21 заслонка проскочила. Соседними считают измеренные точки: 20 и 22 стоят рядом.
+    #[test]
+    fn unmeasured_point_does_not_separate_neighbours() {
+        let mut sums = SlowPassSums::empty();
+        for point in (1..39).filter(|point| *point != 21) {
+            let pushed_v = if [20, 22].contains(&point) { 1.5 } else { 0.0 };
+            for _ in 0..20 {
+                sums.opening[point].add(2.8 + pushed_v);
+                sums.closing[point].add(1.2);
+            }
+        }
+        assert!((sums.friction_avg_v().unwrap_err().measured - 0.5).abs() < 1e-5);
     }
 
     /// Прошли только с 10 до 60 %: измерена 21 точка, нужно 30.

@@ -65,6 +65,8 @@ struct Bike {
     throttle_sensors: [Broken; 2],
     grip_sensors: [Broken; 2],
     jammed: bool,
+    /// Рука на заслонке: с такой силой она толкает, В. Плюс открывает.
+    hand_v: f32,
     /// Провода мотора перепутаны: он движет заслонку в обратную сторону.
     reversed: bool,
     /// Дальше этого положения заслонка не открывается.
@@ -118,6 +120,7 @@ impl Bike {
             throttle_sensors: [Broken::No; 2],
             grip_sensors: [Broken::No; 2],
             jammed: false,
+            hand_v: 0.0,
             reversed: false,
             highest: 100.0,
             hard_bounce: throttle_model::HARD_BOUNCE,
