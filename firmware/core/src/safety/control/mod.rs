@@ -9,23 +9,39 @@
 //! | `position_controller` | регулятор: ведёт заслонку за заданием |
 //! | `start_check` | стартовая проверка |
 //! | `open_loop_closing` | закрытие без обратной связи |
-//! | `profile_tables` | пружина, трение и магниты в любом положении |
+//! | `throttle_calibration` | калибровка заслонки, на каждый шаг свой файл |
+//! | `grip_calibration` | калибровка ручки газа |
+//! | `calibration_checks`, `sensor_resolution` | общее для двух калибровок: проверки каждого цикла, выбор основного датчика |
+//! | `profile_tables` | пружина и магниты в любом положении |
+mod calibration_checks;
+mod grip_calibration;
 mod mode_selection;
 mod open_loop_closing;
 pub mod position_controller;
 mod profile_tables;
+mod sensor_resolution;
 mod start_check;
+pub mod throttle_calibration;
 
+use super::faults::FaultCodes;
 use super::limits::*;
 use super::retained::{Reader, Writer};
-use super::{ControlOutput, Measured, Mode, Previous, ProfileStatus, Setpoint, StartKind, ThrottleProfile, flow_mark};
+use super::{
+    CalibrationStatus, ControlOutput, GripProfile, Measured, Mode, Previous, ProfileStatus, Rejection, Setpoint, StartKind,
+    ThrottleProfile, flow_mark,
+};
+use calibration_checks::CalibrationStep;
+use grip_calibration::GripCalibration;
 use mode_selection::{ModeSelection, Situation};
 use open_loop_closing::OpenLoopClosing;
 use position_controller::{PositionController, PositionControllerInputs};
 use start_check::StartCheck;
+use throttle_calibration::ThrottleCalibration;
 
 /// Секунд в миллисекунде. Время в формулах секунды, а в паспорте и настройках миллисекунды.
 const S_PER_MS: f32 = 0.001;
+/// dt: период цикла, с.
+const CYCLE_S: f32 = CYCLE_PERIOD_MS as f32 * S_PER_MS;
 
 /// Сколько положений помним для скорости и заданий для r_max: текущее и прошлые за всё окно.
 const POSITIONS_KEPT: usize = VELOCITY_WINDOW_MS as usize + 1;
@@ -41,33 +57,47 @@ pub struct Control {
     controller: Option<PositionController>,
     /// Регулятор вёл заслонку в прошлом цикле.
     controller_led: bool,
-    /// Последние положения и задания. После события старта прошлых нет.
-    positions: Option<History<POSITIONS_KEPT>>,
+    velocity: Velocity,
+    /// Последние задания. После события старта прошлых нет.
     setpoints: Option<History<SETPOINTS_KEPT>>,
+    throttle_calibration: ThrottleCalibration,
+    grip_calibration: GripCalibration,
+}
+
+/// Что управление помнит после сброса процессора (STRT-05).
+#[derive(Clone, Copy, Debug)]
+pub struct RetainedControl {
+    mode_selection: ModeSelection,
+    open_loop: OpenLoopClosing,
 }
 
 impl Control {
-    /// События старта ещё не было, сохранённого состояния нет.
+    /// События старта ещё не было, сохранённого состояния нет. Встраивать обязательно: иначе память калибровок при создании
+    /// лежит в стеке дважды, а это ещё 20 КБ.
+    #[inline(always)]
     pub fn blank() -> Self {
-        Self::remembering(ModeSelection::new(), OpenLoopClosing::new())
-    }
-
-    fn remembering(mode_selection: ModeSelection, open_loop: OpenLoopClosing) -> Self {
         Self {
-            mode_selection,
+            mode_selection: ModeSelection::new(),
             start_check: StartCheck::new(),
-            open_loop,
+            open_loop: OpenLoopClosing::new(),
             controller: None,
             controller_led: false,
-            positions: None,
+            velocity: Velocity::new(),
             setpoints: None,
+            throttle_calibration: ThrottleCalibration::new(),
+            grip_calibration: GripCalibration::new(),
         }
     }
 
     /// Один цикл управления.
     pub fn step(&mut self, cycle: u32, measured: &Measured, setpoint: &Setpoint, previous: &Previous) -> ControlOutput {
         self.handle_events(measured);
-        let common = self.common_values(measured, setpoint.setpoint_pct);
+        // принятый запрос калибровки снимает закреплённый уровень, но защита сделает это позже в этом же цикле
+        let previous = &match measured.accepted_calibration() {
+            Some(_) => Previous { reaction_level: 0, fault_codes: FaultCodes::default(), ..*previous },
+            None => *previous,
+        };
+        let mut common = self.common_values(measured, setpoint.setpoint_pct);
         let situation = Situation {
             setpoint_pct: setpoint.setpoint_pct,
             setpoint_lag_max_pct: common.setpoint_lag_max_pct,
@@ -75,15 +105,29 @@ impl Control {
             open_loop_time_is_up: self.open_loop.time_is_up(),
         };
         let mode = self.mode_selection.choose(measured, previous, &situation);
-        let motor_voltage_request_v = self.run(mode, measured, setpoint.setpoint_pct, &common, previous.bridge_off_ms);
+        let demand = match mode {
+            Mode::ThrottleCalibration => self.calibrate_throttle(measured, previous.fault_codes, &mut common),
+            Mode::GripCalibration => self.calibrate_grip(measured, previous.fault_codes),
+            _ => Demand {
+                motor_voltage_request_v: self.run(mode, measured, setpoint.setpoint_pct, &common, previous.bridge_off_ms),
+                calibration_status: self
+                    .mode_selection
+                    .interruption()
+                    .map_or(CalibrationStatus::None, CalibrationStatus::Rejected),
+                ..Demand::default()
+            },
+        };
+        let motor_voltage_v = demand.motor_voltage_request_v.map_or(0.0, |request_v| common.limit_voltage(request_v));
         ControlOutput {
             mode,
-            motor_voltage_request_v: motor_voltage_request_v.unwrap_or(0.0),
-            motor_voltage_v: motor_voltage_request_v
-                .map_or(0.0, |motor_voltage_request_v| common.limit_voltage(motor_voltage_request_v)),
-            bridge_off_request: motor_voltage_request_v.is_none(), // CTRL-12
+            motor_voltage_request_v: demand.motor_voltage_request_v.unwrap_or(0.0),
+            motor_voltage_v,
+            bridge_off_request: demand.motor_voltage_request_v.is_none(), // CTRL-12
             start_check_result: self.start_check.result,
             gain_at_limit: self.controller.as_ref().is_some_and(PositionController::gain_at_limit),
+            calibration_status: demand.calibration_status,
+            new_throttle_profile: demand.new_throttle_profile,
+            new_grip_profile: demand.new_grip_profile,
             flow_mark_3: flow_mark(cycle, 3),
         }
     }
@@ -94,9 +138,17 @@ impl Control {
             self.start(measured);
         }
         if let Some(calibration) = measured.accepted_calibration() {
-            self.mode_selection.start_calibration(calibration);
-            self.open_loop = OpenLoopClosing::new();
+            self.start_calibration(calibration);
         }
+    }
+
+    /// Принят запрос калибровки. Прежнему паспорту она не верит, поэтому прежний регулятор больше не нужен. Без него
+    /// закрытие без обратной связи считает x_s неизвестным и просит отключить мост. Ехать можно будет после нового старта.
+    fn start_calibration(&mut self, calibration: Mode) {
+        self.mode_selection.start_calibration(calibration);
+        (self.open_loop, self.controller) = (OpenLoopClosing::new(), None);
+        self.throttle_calibration.restart();
+        self.grip_calibration = GripCalibration::new();
     }
 
     /// Событие старта: всё заново. Сброс процессора проверку не повторяет, а закрытие без обратной связи продолжает
@@ -105,17 +157,19 @@ impl Control {
         let profiles = [measured.throttle_profile_status, measured.grip_profile_status];
         let profiles_exist = !profiles.contains(&ProfileStatus::Missing);
         self.mode_selection.start(measured.start_kind, profiles_exist);
-        let continues = measured.start_kind == StartKind::Reset && profiles_exist;
-        *self = Self {
-            start_check: if continues { StartCheck::already_finished() } else { StartCheck::new() },
-            controller: profiles_exist.then(|| PositionController::new(measured.throttle_profile)),
-            ..Self::remembering(self.mode_selection, if continues { self.open_loop } else { OpenLoopClosing::new() })
-        };
+        self.controller = profiles_exist.then(|| PositionController::new(measured.throttle_profile));
+        (self.controller_led, self.velocity, self.setpoints) = (false, Velocity::new(), None);
+        if measured.start_kind == StartKind::Reset && profiles_exist {
+            self.start_check = StartCheck::already_finished();
+        } else {
+            (self.start_check, self.open_loop) = (StartCheck::new(), OpenLoopClosing::new());
+        }
     }
 
     /// Общие величины: их вычисляют в каждом цикле и в любом режиме.
     fn common_values(&mut self, measured: &Measured, setpoint_pct: f32) -> CommonValues {
-        let velocity_pct_s = self.velocity_pct_s(measured.position.pct);
+        // пока положения нет, скорость равна нулю
+        let velocity_pct_s = measured.position.pct.map_or(0.0, |position_pct| self.velocity.step(position_pct));
         let setpoints = self.setpoints.get_or_insert_with(|| History::filled(setpoint_pct));
         setpoints.push(setpoint_pct);
         let supply_v = if measured.supply_valid { measured.supply_v } else { SUPPLY_DEFAULT_V };
@@ -126,19 +180,40 @@ impl Control {
         CommonValues {
             velocity_pct_s,
             setpoint_lag_max_pct: setpoints.highest(),
-            spring_closing_speed_pct_s: measured.spring_reference_ms.map(|time_ms| 100.0 / (time_ms * S_PER_MS)),
+            spring_closing_speed_pct_s: known_profile.map(spring_closing_speed_pct_s),
             supply_v,
             motor_voltage_min_v,
             motor_voltage_max_v,
         }
     }
 
-    /// v: скорость заслонки. Пока положения нет, она равна нулю.
-    fn velocity_pct_s(&mut self, position_pct: Option<f32>) -> f32 {
-        let Some(position_pct) = position_pct else { return 0.0 };
-        let positions = self.positions.get_or_insert_with(|| History::filled(position_pct));
-        positions.push(position_pct);
-        (position_pct - positions.ago(VELOCITY_WINDOW_MS as usize)) / (VELOCITY_WINDOW_MS as f32 * S_PER_MS)
+    /// Один цикл калибровки заслонки (CAL-01).
+    fn calibrate_throttle(&mut self, measured: &Measured, fault_codes: FaultCodes, common: &mut CommonValues) -> Demand {
+        let result = self.throttle_calibration.step(measured, fault_codes, common);
+        let (demand, new_throttle_profile) = self.report(result);
+        Demand { new_throttle_profile, ..demand }
+    }
+
+    /// Один цикл калибровки ручки газа. Напряжения она не требует никогда (GCAL-01).
+    fn calibrate_grip(&mut self, measured: &Measured, fault_codes: FaultCodes) -> Demand {
+        let result = self.grip_calibration.step(measured, fault_codes);
+        let (demand, new_grip_profile) = self.report(result);
+        Demand { new_grip_profile, ..demand }
+    }
+
+    /// Что управление сообщает о калибровке. Она закончилась, успешно или нет: чтобы ехать, нужен новый старт (CAL-06, CAL-15).
+    fn report<Profile>(&mut self, result: Result<CalibrationStep<Profile>, Rejection>) -> (Demand, Option<Profile>) {
+        let (motor_voltage_request_v, calibration_status, new_profile) = match result {
+            Ok(CalibrationStep::Running { step, motor_voltage_request_v }) => {
+                (motor_voltage_request_v, CalibrationStatus::Running { step }, None)
+            }
+            Ok(CalibrationStep::Accepted(new_profile)) => (None, CalibrationStatus::Accepted, Some(new_profile)),
+            Err(rejection) => (None, CalibrationStatus::Rejected(rejection), None),
+        };
+        if !matches!(calibration_status, CalibrationStatus::Running { .. }) {
+            self.mode_selection.finish_calibration();
+        }
+        (Demand { motor_voltage_request_v, calibration_status, ..Demand::default() }, new_profile)
     }
 
     /// Выполнить режим. Ответ: сколько вольт он требует. `None`: просит отключить мост (CTRL-17).
@@ -153,11 +228,7 @@ impl Control {
         // регулятор начинает заново, если в прошлом цикле не вёл заслонку (CTRL-20)
         let start_again = !core::mem::take(&mut self.controller_led) || bridge_off_ms > 0;
         let lead_to_pct = match mode {
-            Mode::Off => return None,
-            Mode::ThrottleCalibration | Mode::GripCalibration => {
-                self.mode_selection.finish_calibration(); // самих калибровок ещё нет
-                return None;
-            }
+            Mode::Off | Mode::ThrottleCalibration | Mode::GripCalibration => return None,
             Mode::ForcedClosing => return Some(common.forced_closing_v()),
             Mode::OpenLoopClosing => {
                 let profile = self.controller.is_some().then_some(measured.throttle_profile);
@@ -174,16 +245,7 @@ impl Control {
     fn lead(&mut self, lead_to_pct: f32, measured: &Measured, common: &CommonValues, start_again: bool) -> Option<f32> {
         let (controller, position_pct) = (self.controller.as_mut()?, measured.position.pct?);
         self.controller_led = true;
-        let inputs = PositionControllerInputs {
-            setpoint_pct: lead_to_pct,
-            position_pct,
-            velocity_pct_s: common.velocity_pct_s,
-            spring_closing_speed_pct_s: common.spring_closing_speed_pct_s,
-            supply_v: common.supply_v,
-            motor_voltage_min_v: common.motor_voltage_min_v,
-            motor_voltage_max_v: common.motor_voltage_max_v,
-        };
-        Some(controller.step(measured.throttle_profile, &inputs, start_again))
+        Some(controller.step(measured.throttle_profile, &common.controller_inputs(lead_to_pct, position_pct), start_again))
     }
 
     /// Сохранить то, что сброс процессора не должен стереть (STRT-05, CTRL-11, CTRL-21).
@@ -192,20 +254,35 @@ impl Control {
         self.open_loop.save(to);
     }
 
-    /// Восстановить после сброса. Режим назначит событие старта.
-    pub fn load(from: &mut Reader) -> Option<Self> {
-        Some(Self::remembering(ModeSelection::load(from)?, OpenLoopClosing::load(from)?))
+    /// Прочитать сохранённое.
+    pub fn load(from: &mut Reader) -> Option<RetainedControl> {
+        Some(RetainedControl { mode_selection: ModeSelection::load(from)?, open_loop: OpenLoopClosing::load(from)? })
     }
+
+    /// Восстановить после сброса. Режим назначит событие старта.
+    pub fn remember(&mut self, retained: RetainedControl) {
+        (self.mode_selection, self.open_loop) = (retained.mode_selection, retained.open_loop);
+    }
+}
+
+/// Что режим требует в этом цикле и что сообщает о калибровке.
+#[derive(Clone, Copy, Debug, Default)]
+struct Demand {
+    /// `None`: режим просит отключить мост.
+    motor_voltage_request_v: Option<f32>,
+    calibration_status: CalibrationStatus,
+    new_throttle_profile: Option<ThrottleProfile>,
+    new_grip_profile: Option<GripProfile>,
 }
 
 /// Общие величины одного цикла.
 #[derive(Clone, Copy, Debug)]
-struct CommonValues {
+pub struct CommonValues {
     /// v.
     velocity_pct_s: f32,
     /// r_max.
     setpoint_lag_max_pct: f32,
-    /// v_s: с такой скоростью заслонку закрывает одна пружина. `None`: образца износа ещё нет.
+    /// v_s: с такой скоростью заслонку закрывает одна пружина. `None`: паспорта ещё нет.
     spring_closing_speed_pct_s: Option<f32>,
     /// U_c: измеренное напряжение сети, а если оно недостоверно, `supply_default_v`.
     supply_v: f32,
@@ -215,6 +292,26 @@ struct CommonValues {
 }
 
 impl CommonValues {
+    /// То же для быстрых движений калибровки: v вычислена по её собственному положению, а паспорт временный.
+    fn with_own_motion(&self, velocity_pct_s: f32, temporary: &ThrottleProfile) -> Self {
+        let (motor_voltage_min_v, motor_voltage_max_v) = voltage_limits(temporary, velocity_pct_s, self.supply_v);
+        let spring_closing_speed_pct_s = Some(spring_closing_speed_pct_s(temporary));
+        Self { velocity_pct_s, spring_closing_speed_pct_s, motor_voltage_min_v, motor_voltage_max_v, ..*self }
+    }
+
+    /// Вход регулятора, который ведёт заслонку к `setpoint_pct`.
+    fn controller_inputs(&self, setpoint_pct: f32, position_pct: f32) -> PositionControllerInputs {
+        PositionControllerInputs {
+            setpoint_pct,
+            position_pct,
+            velocity_pct_s: self.velocity_pct_s,
+            spring_closing_speed_pct_s: self.spring_closing_speed_pct_s,
+            supply_v: self.supply_v,
+            motor_voltage_min_v: self.motor_voltage_min_v,
+            motor_voltage_max_v: self.motor_voltage_max_v,
+        }
+    }
+
     /// Принудительное закрытие: наибольший разрешённый ток (CTRL-09). Быстрее, чем закрывает пружина, мотор заслонку не
     /// разгоняет: иначе она бьёт шестерни об упор (CTRL-28).
     fn forced_closing_v(&self) -> f32 {
@@ -233,6 +330,11 @@ impl CommonValues {
     }
 }
 
+/// v_s: с такой скоростью заслонку закрывает одна пружина, весь ход за измеренное время.
+fn spring_closing_speed_pct_s(profile: &ThrottleProfile) -> f32 {
+    100.0 / (profile.spring_closing_time_ms * S_PER_MS)
+}
+
 /// Границы напряжения мотора: внутри них ток не больше `current_limit_a`, а напряжение не больше сети (CTRL-04).
 /// Вращение мотора само создаёт напряжение, поэтому границы зависят от скорости. За ноль они не переходят: если датчик ошибся
 /// и скорость ложная, ограничение не должно само двигать заслонку (CTRL-25).
@@ -244,13 +346,30 @@ fn voltage_limits(profile: &ThrottleProfile, velocity_pct_s: f32, supply_v: f32)
     (min, max)
 }
 
+/// v: скорость заслонки по положениям последних `velocity_window_ms`. Прошлых положений нет: они равны первому.
+#[derive(Clone, Copy, Debug)]
+struct Velocity(Option<History<POSITIONS_KEPT>>);
+
+impl Velocity {
+    const fn new() -> Self {
+        Self(None)
+    }
+
+    /// Один цикл: запомнить положение. Ответ: скорость, %/с.
+    fn step(&mut self, position_pct: f32) -> f32 {
+        let positions = self.0.get_or_insert_with(|| History::filled(position_pct));
+        positions.push(position_pct);
+        (position_pct - positions.ago(VELOCITY_WINDOW_MS as usize)) / (VELOCITY_WINDOW_MS as f32 * S_PER_MS)
+    }
+}
+
 /// Последние значения одной величины, новое первым.
 #[derive(Clone, Copy, Debug)]
 struct History<const SIZE: usize>([f32; SIZE]);
 
 impl<const SIZE: usize> History<SIZE> {
     /// Прошлого нет: считаем, что величина всегда была такой.
-    fn filled(value: f32) -> Self {
+    const fn filled(value: f32) -> Self {
         Self([value; SIZE])
     }
 
@@ -270,6 +389,29 @@ impl<const SIZE: usize> History<SIZE> {
     fn highest(&self) -> f32 {
         self.0.iter().copied().fold(f32::NEG_INFINITY, f32::max)
     }
+
+    fn mean(&self) -> f32 {
+        self.0.iter().sum::<f32>() / SIZE as f32
+    }
+
+    /// Наклон прямой, проведённой по значениям методом наименьших квадратов: на сколько величина растёт за секунду.
+    fn slope_per_s(&self) -> f32 {
+        let newest = self.ago(0);
+        let middle = self.0.len().saturating_sub(1) as f32 / 2.0;
+        let (mut products, mut squares) = (0.0, 0.0);
+        for (ago, value) in self.0.iter().enumerate() {
+            let time = middle - ago as f32;
+            products += time * (value - newest);
+            squares += time * time;
+        }
+        products / squares / CYCLE_S
+    }
+}
+
+/// Задание, которое за цикл приближается к концу движения не больше чем на `farthest_step`. До самого конца оно доходит точно.
+fn moved_towards(value: f32, end: f32, farthest_step: f32) -> f32 {
+    let left = end - value;
+    if left.abs() <= farthest_step { end } else { value + farthest_step.copysign(left) }
 }
 
 /// «огр» документа: `value`, но не меньше `low` и не больше `high`.
@@ -322,7 +464,10 @@ mod tests {
             throttle_profile: &LIVE_PROFILE,
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
-            spring_reference_ms: Some(100.0),
+            throttle_raw_1: 30_000,
+            throttle_raw_2: 30_000,
+            grip_raw_1: 30_000,
+            grip_raw_2: 30_000,
             flow_mark_1: 0,
         }
     }
@@ -450,11 +595,11 @@ mod tests {
         }
     }
 
-    /// CTRL-09, CTRL-28: застрявшую заслонку мотор закрывает в полную силу. Та, что закрывается быстрее пружины, 1000 %/с,
-    /// не получает ничего. Скорость пружины неизвестна: всегда в полную силу.
+    /// CTRL-09, CTRL-28: застрявшую заслонку мотор закрывает в полную силу. Та, что закрывается быстрее пружины, 909 %/с (весь
+    /// ход за 110 мс), не получает ничего. Скорость пружины неизвестна: всегда в полную силу.
     #[test]
     fn forced_closing_does_not_race_the_spring() {
-        for (step_pct, expected) in [(0.0, -14.0), (0.995, -14.0), (1.005, 0.0)] {
+        for (step_pct, expected) in [(0.0, -14.0), (0.904, -14.0), (0.914, 0.0)] {
             let mut common = moving(-step_pct);
             assert_eq!(common.forced_closing_v(), expected, "{step_pct} % за цикл");
             common.spring_closing_speed_pct_s = None;

@@ -115,7 +115,7 @@ impl StartCheck {
             Stage::Try | Stage::Open | Stage::SpringClose if !engine_stopped => self.go_to(Stage::Ready), // STRT-08, STRT-09
             Stage::Try => self.try_to_move(&measured.position),
             Stage::Open => self.open(&measured.position),
-            Stage::SpringClose => self.spring_close(measured),
+            Stage::SpringClose => self.spring_close(&measured.position),
             Stage::Ready => self.get_ready(&measured.position),
             Stage::Finished => {}
         }
@@ -175,13 +175,11 @@ impl StartCheck {
         self.go_to(Stage::SpringClose);
     }
 
-    /// Этап 4: пружина закрывает не дольше образца износа плюс 30 % (STRT-18).
-    fn spring_close(&mut self, measured: &Measured) {
-        let allowed_ms = measured.spring_reference_ms.map(|time| time * (1.0 + SPRING_TIME_TOLERANCE_PCT / 100.0));
-        let too_long = allowed_ms.is_some_and(|allowed| self.stage_ms as f32 > allowed);
-        let no_reference = allowed_ms.is_none() && self.stage_ms >= START_OPEN_TIME_MS;
+    /// Этап 4: успевает ли пружина закрыть заслонку за `spring_closing_max_ms` (STRT-18).
+    fn spring_close(&mut self, throttle: &AxisReading) {
+        let too_long = self.stage_ms > SPRING_CLOSING_MAX_MS;
         self.result.spring_slow |= too_long;
-        if too_long || no_reference || self.is_closed(&measured.position) {
+        if too_long || self.is_closed(throttle) {
             self.go_to(Stage::Ready);
         }
     }
@@ -321,20 +319,15 @@ mod tests {
         }
     }
 
-    /// STRT-18: образец 100 мс и ещё 30 %. Образца нет: ждём 300 мс и пружину не судим.
+    /// STRT-18: пружина обязана закрыть заслонку за 200 мс. Закрыла раньше: следующий этап. Не успела: он же и признак.
     #[test]
-    fn spring_time_against_the_reference() {
-        for (spring_reference_ms, stage_ms, position, stage, slow) in [
-            (Some(100.0), 130, 50.0, Stage::SpringClose, false),
-            (Some(100.0), 131, 50.0, Stage::Ready, true),
-            (Some(100.0), 60, 1.0, Stage::Ready, false),
-            (None, 299, 50.0, Stage::SpringClose, false),
-            (None, 300, 50.0, Stage::Ready, false),
-        ] {
+    fn spring_closing_time() {
+        for (stage_ms, position, stage, slow) in
+            [(200, 50.0, Stage::SpringClose, false), (201, 50.0, Stage::Ready, true), (60, 1.0, Stage::Ready, false)]
+        {
             let mut check = at_stage(Stage::SpringClose, stage_ms);
-            check.spring_close(&Measured { spring_reference_ms, ..measured(position, StartKind::None) });
-            let found = (check.stage, check.result.spring_slow);
-            assert_eq!(found, (stage, slow), "{spring_reference_ms:?} {stage_ms} мс");
+            check.spring_close(&measured(position, StartKind::None).position);
+            assert_eq!((check.stage, check.result.spring_slow), (stage, slow), "{stage_ms} мс");
         }
     }
 

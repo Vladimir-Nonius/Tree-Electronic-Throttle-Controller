@@ -14,7 +14,7 @@
 //! | `faults` | таблица неисправностей и счётчик строки |
 //! | `measurement` | где заслонка и ручка и можно ли этому верить |
 //! | `setpoint` | на сколько открыть заслонку |
-//! | `control` | сколько вольт подать на мотор: режим, регулятор, стартовая проверка |
+//! | `control` | сколько вольт подать на мотор: режим, регулятор, стартовая проверка, обе калибровки |
 //! | `protection` | неисправности, уровень реакции, мост |
 //! | `retained` | укладка сохранённого состояния в байты |
 //!
@@ -102,6 +102,19 @@ pub struct SensorEnds {
     pub open_raw: u16,
 }
 
+impl SensorEnds {
+    /// Показания, которые измерила калибровка, до целого.
+    fn measured(closed: f32, open: f32) -> Self {
+        Self { closed_raw: (closed + 0.5) as u16, open_raw: (open + 0.5) as u16 }
+    }
+
+    /// Положение, % хода, по показанию (MEAS-01). Показания датчика могут и убывать.
+    pub fn position_pct(&self, reading: f32) -> f32 {
+        let closed = f32::from(self.closed_raw);
+        (reading - closed) / (f32::from(self.open_raw) - closed) * 100.0
+    }
+}
+
 /// Паспорт ручки газа.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GripProfile {
@@ -111,7 +124,7 @@ pub struct GripProfile {
     pub main_sensor: u8,
 }
 
-/// Точек в таблицах пружины и трения: от 0 до 100 % хода через 2,5 %.
+/// Точек в таблице пружины: от 0 до 100 % хода через 2,5 %.
 pub const TRAVEL_POINTS: usize = 41;
 /// Точек в таблице магнитов мотора: на один период.
 pub const COGGING_POINTS: usize = 16;
@@ -125,11 +138,11 @@ pub struct ThrottleProfile {
     pub main_sensor: u8,
     /// x_0: положение покоя, % хода.
     pub rest_pct: f32,
+    /// За сколько одна пружина закрывает заслонку со 100 %.
+    pub spring_closing_time_ms: f32,
     /// H: сколько вольт уравновешивает пружину.
     pub spring_v: [f32; TRAVEL_POINTS],
-    /// F: сколько вольт преодолевает трение. Точка не больше нуля означает «не измерена».
-    pub friction_v: [f32; TRAVEL_POINTS],
-    /// F_0: среднее трение у положения покоя, В.
+    /// F: сколько вольт преодолевает трение, одно на весь ход.
     pub friction_avg_v: f32,
     /// J: инерция, В·с²/%.
     pub inertia: f32,
@@ -143,8 +156,6 @@ pub struct ThrottleProfile {
     pub cogging_period_pct: f32,
     /// C: сколько вольт уравновешивает магниты.
     pub cogging_v: [f32; COGGING_POINTS],
-    /// Сколько времени заслонка движется после снятия напряжения.
-    pub coast_ms: Option<f32>,
     /// R: сопротивление цепи мотора, Ом.
     pub motor_resistance_ohm: f32,
 }
@@ -173,8 +184,6 @@ pub struct Inputs<'a> {
     pub grip_profile: Option<GripProfile>,
     pub throttle_profile_status: ProfileStatus,
     pub grip_profile_status: ProfileStatus,
-    /// Образец износа: за сколько пружина закрывала новую заслонку, мс. Нет образца, нет и проверки.
-    pub spring_reference_ms: Option<f32>,
     pub reset_count: u32,
 }
 
@@ -247,7 +256,11 @@ pub struct Measured<'a> {
     pub throttle_profile: &'a ThrottleProfile,
     pub throttle_profile_status: ProfileStatus,
     pub grip_profile_status: ProfileStatus,
-    pub spring_reference_ms: Option<f32>,
+    /// Показания датчиков заслонки и ручки с поправкой на питание. Нужны только калибровкам (MEAS-02).
+    pub throttle_raw_1: u16,
+    pub throttle_raw_2: u16,
+    pub grip_raw_1: u16,
+    pub grip_raw_2: u16,
     pub flow_mark_1: u32,
 }
 
@@ -285,7 +298,7 @@ pub struct Setpoint {
     pub flow_mark_2: u32,
 }
 
-/// Режим управления. Самих калибровок ещё нет: их режим сразу заканчивается.
+/// Режим управления, один из семи.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
@@ -324,10 +337,66 @@ pub struct StartCheckResult {
     pub stops_shifted: bool,
     /// Заслонка медленная или движется не на полный ход.
     pub travel_incomplete: bool,
-    /// Пружина закрывает медленнее образца износа.
+    /// Пружина закрывает заслонку дольше `spring_closing_max_ms`.
     pub spring_slow: bool,
     /// Заслонка не движется или движется в обратную сторону.
     pub motor_failed: bool,
+}
+
+/// Ход калибровки. «Принята» и «не принята» действуют один цикл.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum CalibrationStatus {
+    #[default]
+    None,
+    /// Идёт: номер шага калибровки заслонки или этапа калибровки ручки (GCAL-07).
+    Running {
+        step: u8,
+    },
+    Accepted,
+    Rejected(Rejection),
+}
+
+/// Почему результат калибровки не приняли: причина, измеренное число и предел, который оно нарушило (CAL-15).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rejection {
+    pub reason: CalibrationReason,
+    pub measured: f32,
+    pub limit: f32,
+}
+
+/// Причины главы «Калибровка», рядом единица измеренного числа.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalibrationReason {
+    /// Заслонка не сдвинулась или не дошла до упора, В.
+    ThrottleStuck,
+    /// Заслонку открывает отрицательное напряжение, В.
+    MotorReversed,
+    /// Показание датчика вне пределов, доля шкалы.
+    SensorOutOfRange,
+    /// Показание датчика почти не изменилось, доля шкалы.
+    SensorTravelSmall,
+    /// Без напряжения заслонка приоткрыта, % хода.
+    RestPositionOpen,
+    /// Пружина закрывает заслонку слишком долго или слишком быстро, мс.
+    SpringTimeWrong,
+    /// Мало измеренных точек хода или уравнений.
+    NotEnoughData,
+    /// Числа первой серии не подтвердились на второй, В.
+    VoltageErrorLarge,
+    /// Две серии дали разные числа, доля.
+    SeriesDiffer,
+    /// Задержка мотора слишком велика, мс.
+    MotorDelayLong,
+    /// Ручку два раза открыли по-разному, % хода ручки.
+    GripOpeningsDiffer,
+    /// Напряжение сети низкое или недостоверно, В.
+    SupplyLow,
+    /// Обороты появились или недостоверны, об/мин.
+    EngineTurns,
+    /// Защита нашла неисправность, её код.
+    FaultFound,
+    /// Вышло время, мс.
+    TimeIsUp,
 }
 
 /// Выход управления.
@@ -342,6 +411,10 @@ pub struct ControlOutput {
     pub start_check_result: StartCheckResult,
     /// Поправка силы мотора дошла до своей границы.
     pub gain_at_limit: bool,
+    pub calibration_status: CalibrationStatus,
+    /// Новый паспорт в том цикле, в котором калибровка принята.
+    pub new_throttle_profile: Option<ThrottleProfile>,
+    pub new_grip_profile: Option<GripProfile>,
     pub flow_mark_3: u32,
 }
 
@@ -351,6 +424,7 @@ pub struct Previous {
     pub reaction_level: u8,
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
+    pub mode: Mode,
     pub start_check_result: StartCheckResult,
     pub stop_probe_result: StopProbeResult,
 }
@@ -362,6 +436,7 @@ impl Previous {
             reaction_level: 0,
             fault_codes: FaultCodes::default(),
             bridge_off_ms: protection::BRIDGE_OFF_LONG_MS,
+            mode: Mode::Off,
             start_check_result: StartCheckResult::default(),
             stop_probe_result: StopProbeResult::None,
         }
@@ -388,6 +463,10 @@ pub struct Outputs {
     pub rpm_limit_request: bool,
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
+    pub calibration_status: CalibrationStatus,
+    /// Новый паспорт: слой платы сохраняет его, действует он со следующего старта.
+    pub new_throttle_profile: Option<ThrottleProfile>,
+    pub new_grip_profile: Option<GripProfile>,
 }
 
 /// Размер сохранённого состояния, байт.
@@ -407,7 +486,11 @@ pub struct Controller {
 impl Controller {
     /// Новый контроллер. Повреждённое сохранённое состояние не использует (STRT-05, STRT-06).
     pub fn new(retained: Option<&[u8]>) -> Self {
-        retained.and_then(Self::restore).unwrap_or_else(Self::blank)
+        let mut controller = Self::blank();
+        if let Some(bytes) = retained {
+            controller.restore(bytes);
+        }
+        controller
     }
 
     /// Контроллер без прошлого (STRT-06).
@@ -442,6 +525,7 @@ impl Controller {
             reaction_level: verdict.reaction_level,
             fault_codes: verdict.fault_codes,
             bridge_off_ms: verdict.bridge_off_ms,
+            mode: control.mode,
             start_check_result: control.start_check_result,
             stop_probe_result: verdict.stop_probe_result,
         };
@@ -455,6 +539,9 @@ impl Controller {
             rpm_limit_request: verdict.rpm_limit_request,
             fault_codes: verdict.fault_codes,
             bridge_off_ms: verdict.bridge_off_ms,
+            calibration_status: control.calibration_status,
+            new_throttle_profile: control.new_throttle_profile,
+            new_grip_profile: control.new_grip_profile,
         }
     }
 
@@ -475,8 +562,9 @@ impl Controller {
         self.protection.save(to);
     }
 
-    /// Восстановить состояние, если контрольная сумма верна (STRT-06).
-    fn restore(bytes: &[u8]) -> Option<Self> {
+    /// Восстановить состояние, если контрольная сумма верна (STRT-06). Изменяют этот же контроллер: память калибровок велика,
+    /// второй контроллер в стеке платы не поместился бы. `None`: состояние повреждено, контроллер прежний.
+    fn restore(&mut self, bytes: &[u8]) -> Option<()> {
         let (body, sum) = bytes.split_last_chunk::<4>()?;
         if bytes.len() != RETAINED_SIZE || checksum(body) != u32::from_le_bytes(*sum) {
             return None;
@@ -486,13 +574,16 @@ impl Controller {
         let setpoint = SetpointGenerator::load(from)?;
         let control = Control::load(from)?;
         let protection = Protection::load(from)?;
-        let previous = Previous {
+        self.previous = Previous {
             reaction_level: protection.latched_level(),
             fault_codes: protection.latched_codes(),
             bridge_off_ms: protection.bridge_off_ms(),
+            mode: Mode::Off,
             start_check_result: StartCheckResult::default(),
             stop_probe_result: protection.stop_probe_result(),
         };
-        Some(Self { cycle: 0, measurement, setpoint, control, protection, previous })
+        (self.measurement, self.setpoint, self.protection) = (measurement, setpoint, protection);
+        self.control.remember(control);
+        Some(())
     }
 }

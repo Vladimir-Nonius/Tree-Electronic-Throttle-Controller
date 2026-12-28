@@ -8,21 +8,29 @@
 //!
 //! После 23 полей может стоять команда человека: `none`, `stop`, `calibrate_throttle`, `calibrate_grip`. Без неё `none`.
 //!
+//! Пока идёт калибровка и в том цикле, в котором она закончилась, у ответа есть десятое поле:
+//!
+//! | поле | калибровка |
+//! |---|---|
+//! | `running:2` | идёт шаг или этап 2 |
+//! | `rejected:SpringTimeWrong:240:200` | не принята: причина, измеренное число, предел |
+//! | `accepted:` и числа через запятую | принята, это новый паспорт |
+//!
+//! Числа паспорта ручки стоят в том же порядке, что и во входе: закрыто 1, открыто 1, закрыто 2, открыто 2, основной датчик.
+//! У паспорта заслонки после этих пяти идут x_0, время закрытия пружиной, 41 точка H, F, J, D, B, τ, λ, 16 точек C и R.
+//!
 //! Если команду нельзя разобрать, ответ начинается со слова `error`.
 use std::io::{BufRead, Write};
 use std::str::{FromStr, SplitWhitespace};
 
 use tetc_core::safety::{
-    BridgeStatus, Controller, GripProfile, HumanCommand, Inputs, Mode, Outputs, ProfileStatus, SensorEnds, StartKind,
-    ThrottleProfile,
+    BridgeStatus, CalibrationStatus, Controller, GripProfile, HumanCommand, Inputs, Mode, Outputs, ProfileStatus, SensorEnds,
+    StartKind, ThrottleProfile,
 };
 
 #[path = "../tests/live_profile/mod.rs"]
 mod live_profile;
 use live_profile::LIVE_PROFILE;
-
-/// Образец износа стенда: без моста пружина закрывает заслонку за 110 мс, измерено 24.12.2026.
-const SPRING_REFERENCE_MS: f32 = 110.0;
 
 fn main() {
     let mut controller = Controller::new(None);
@@ -113,7 +121,6 @@ fn parse_inputs<'a>(fields: &mut SplitWhitespace, throttle_profile: &'a mut Thro
         grip_profile: grip_profile(text(fields, "g_profile")?)?,
         throttle_profile_status: profile_status(text(fields, "throttle_profile_status")?)?,
         grip_profile_status: profile_status(text(fields, "grip_profile_status")?)?,
-        spring_reference_ms: Some(SPRING_REFERENCE_MS),
         reset_count: whole(fields, "reset_count")?,
     })
 }
@@ -185,7 +192,7 @@ fn print_outputs(outputs: &Outputs) -> String {
     };
     let codes: Vec<String> = outputs.fault_codes.iter().map(|code| code.to_string()).collect();
     format!(
-        "{:.3} {mode} {} {:.3} {} {} {} {} {:.3}",
+        "{:.3} {mode} {} {:.3} {} {} {} {} {:.3}{}",
         outputs.bridge_command.motor_voltage_v().unwrap_or(0.0),
         u8::from(outputs.bridge_command.is_on()),
         outputs.setpoint_pct,
@@ -194,5 +201,34 @@ fn print_outputs(outputs: &Outputs) -> String {
         if codes.is_empty() { "-".into() } else { codes.join(",") },
         outputs.position_pct.map_or_else(|| "-".into(), |position| format!("{position:.3}")),
         outputs.motor_voltage_request_v,
+        print_calibration(outputs),
     )
+}
+
+/// Десятое поле с пробелом перед ним. Калибровки нет: пусто.
+fn print_calibration(outputs: &Outputs) -> String {
+    match outputs.calibration_status {
+        CalibrationStatus::None => String::new(),
+        CalibrationStatus::Running { step } => format!(" running:{step}"),
+        CalibrationStatus::Rejected(why) => format!(" rejected:{:?}:{}:{}", why.reason, why.measured, why.limit),
+        CalibrationStatus::Accepted => {
+            let grip = outputs.new_grip_profile.map(|new| sensors(&new.sensor_1, &new.sensor_2, new.main_sensor));
+            let numbers = grip.or(outputs.new_throttle_profile.as_ref().map(throttle_numbers)).unwrap_or_default();
+            format!(" accepted:{}", numbers.iter().map(f32::to_string).collect::<Vec<_>>().join(","))
+        }
+    }
+}
+
+fn sensors(sensor_1: &SensorEnds, sensor_2: &SensorEnds, main_sensor: u8) -> Vec<f32> {
+    [sensor_1.closed_raw, sensor_1.open_raw, sensor_2.closed_raw, sensor_2.open_raw, main_sensor.into()].map(f32::from).to_vec()
+}
+
+fn throttle_numbers(new: &ThrottleProfile) -> Vec<f32> {
+    let mut numbers = sensors(&new.sensor_1, &new.sensor_2, new.main_sensor);
+    numbers.extend([new.rest_pct, new.spring_closing_time_ms]);
+    numbers.extend(new.spring_v);
+    numbers.extend([new.friction_avg_v, new.inertia, new.back_emf, new.viscosity, new.motor_delay_ms, new.cogging_period_pct]);
+    numbers.extend(new.cogging_v);
+    numbers.push(new.motor_resistance_ohm);
+    numbers
 }

@@ -3,7 +3,7 @@ use super::limit;
 use crate::chisla::frac;
 use crate::safety::{COGGING_POINTS, TRAVEL_POINTS, ThrottleProfile};
 
-/// Номер последней точки таблиц пружины и трения.
+/// Номер последней точки таблицы пружины.
 const LAST_TRAVEL_POINT: f32 = TRAVEL_POINTS as f32 - 1.0;
 /// Расстояние между точками, % хода.
 const TRAVEL_STEP_PCT: f32 = 100.0 / LAST_TRAVEL_POINT;
@@ -17,17 +17,10 @@ impl ThrottleProfile {
         between_points(&self.spring_v, limit(position_pct / TRAVEL_STEP_PCT, 0.0, LAST_TRAVEL_POINT))
     }
 
-    /// F(x): сколько вольт преодолевает трение. Берут ближайшую точку. Она не измерена, тогда среднее.
-    pub fn friction_at(&self, position_pct: f32) -> f32 {
-        let nearest = limit(position_pct / TRAVEL_STEP_PCT + 0.5, 0.0, LAST_TRAVEL_POINT) as usize;
-        let measured = self.friction_v.get(nearest).copied().filter(|friction| *friction > 0.0);
-        if position_pct < self.rest_pct { self.friction_avg_v } else { measured.unwrap_or(self.friction_avg_v) }
-    }
-
-    /// U_h: наибольшая по ходу сумма H и F. Столько вольт хватит удержать заслонку в любом положении.
+    /// U_h: наибольшая по ходу H и трение. Столько вольт хватит удержать заслонку в любом положении.
     pub fn holding_max_v(&self) -> f32 {
         let points = (0..TRAVEL_POINTS).map(|point| point as f32 * TRAVEL_STEP_PCT);
-        points.map(|position| self.spring_at(position) + self.friction_at(position)).fold(0.0, f32::max)
+        points.map(|position| self.spring_at(position)).fold(0.0, f32::max) + self.friction_avg_v
     }
 
     /// C(x): сколько вольт уравновешивает магниты. Таблица описывает один период, точка стоит в середине своей доли.
@@ -57,7 +50,6 @@ mod tests {
         ThrottleProfile {
             rest_pct: 1.4,
             spring_v: core::array::from_fn(|point| point as f32),
-            friction_v: core::array::from_fn(|point| if point >= 20 { 0.05 * (point as f32 - 20.0) } else { point as f32 }),
             friction_avg_v: 0.8,
             cogging_period_pct: 4.0,
             cogging_v: core::array::from_fn(|point| point as f32),
@@ -73,12 +65,11 @@ mod tests {
         }
     }
 
-    /// F: ближайшая точка, посередине правая. Точка 20 не измерена или закрытее положения покоя: среднее. Точка 21 это 0,05 В.
+    /// U_h: пружина сильнее всего посередине, 7 В, и трение 0,8 В. Точка 0 закрытее положения покоя: её 9 В не считают.
     #[test]
-    fn friction() {
-        for (position, expected) in [(1.39, 0.8), (1.4, 1.0), (3.74, 1.0), (3.75, 2.0), (50.0, 0.8), (52.5, 0.05), (103.0, 1.0)] {
-            assert_eq!(profile().friction_at(position), expected, "{position}");
-        }
+    fn holding_max() {
+        let spring_v = core::array::from_fn(|point| if point == 0 { 9.0 } else { 7.0 - (point as f32 - 20.0).abs() / 10.0 });
+        assert!((ThrottleProfile { spring_v, ..profile() }.holding_max_v() - 7.8).abs() < 1e-6);
     }
 
     /// C: точка 3 стоит в середине своей доли, 0,875 %. Между точками 15 и 0 тоже прямая.

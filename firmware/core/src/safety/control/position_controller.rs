@@ -2,13 +2,10 @@
 //!
 //! Формулы, причины и числа: `docs/regulator.ru.md`. Шаг главы это одна функция, порядок шагов в [`PositionController::step`].
 //! Рядом с именем величины стоит её буква из главы. Плюс открывает заслонку, минус закрывает.
-use super::{History, S_PER_MS, limit};
+use super::{CYCLE_S, History, S_PER_MS, limit};
 use crate::chisla::sqrt;
 use crate::safety::ThrottleProfile;
 use crate::safety::limits::*;
-
-/// dt: период цикла, с.
-const CYCLE_S: f32 = CYCLE_PERIOD_MS as f32 * S_PER_MS;
 
 /// Что регулятор получает в каждом цикле, кроме физического паспорта.
 #[derive(Clone, Copy, Debug)]
@@ -155,11 +152,8 @@ impl PositionController {
             + profile.viscosity * setpoint.rate_pct_s
             + self.spring_comp_v
             + cogging_comp_v;
-        let correction_v = if at_stop {
-            0.0
-        } else {
-            profile.friction_at(setpoint.filt_pct) * friction_share + self.position_gain * position_error.pct
-        };
+        let correction_v =
+            if at_stop { 0.0 } else { profile.friction_avg_v * friction_share + self.position_gain * position_error.pct };
         let motor_voltage_request_v =
             self.motor_gain * (motion_voltage_v + correction_v) + profile.back_emf * setpoint.rate_pct_s;
         Voltage { motion_voltage_v, motor_voltage_request_v }
@@ -193,7 +187,7 @@ impl PositionController {
         if !(steady && within_limits && moves && far_from_stops && position_error.pct.abs() < ADAPT_ERROR_MAX) {
             return;
         }
-        let friction_v = profile.friction_at(setpoint.filt_pct);
+        let friction_v = profile.friction_avg_v;
         let direction = sign(setpoint.rate_pct_s);
         let expected_v = voltage.motion_voltage_v + friction_v * direction;
         let added_v = self.motor_gain * (friction_v * (friction_share - direction) + self.position_gain * position_error.pct);
@@ -423,7 +417,6 @@ struct Friction {
 
 impl Friction {
     fn new(profile: &ThrottleProfile, motor_delay_ms: f32) -> Self {
-        let coast_ms = profile.coast_ms.map_or(COAST_DEFAULT_MS, |measured| measured.min(COAST_MAX_MS));
         Self {
             last_state: PositionControllerState::ImpulsePositioning,
             velocity_avg_pct_s: 0.0,
@@ -433,7 +426,7 @@ impl Friction {
             observation: Observation::new(0.0),
             impulse: Impulse::default(),
             impulse_gain: ImpulseGain::new(profile),
-            coasting_time_ms: coast_ms + motor_delay_ms,
+            coasting_time_ms: COAST_MS + motor_delay_ms,
         }
     }
 
@@ -966,15 +959,15 @@ mod tests {
         }
     }
 
-    /// Строка 3: заслонка движется 100 %/с и без напряжения пройдёт ещё 0,59 %. Не хватает: помогаем. Хватает: нет.
+    /// Строка 3: заслонка движется 100 %/с и без напряжения пройдёт ещё 0,545 %. Не хватает: помогаем. Хватает: нет.
     /// Ровно 6 %/с это уже «стоит».
     #[test]
     fn coasting_throttle_is_helped_only_if_it_falls_short() {
         for (velocity, error, expected) in [
-            (100.0, 0.60, 0.9),
-            (100.0, 0.59, 0.0),
-            (-100.0, -0.60, -0.9),
-            (-100.0, -0.59, 0.0),
+            (100.0, 0.55, 0.9),
+            (100.0, 0.54, 0.0),
+            (-100.0, -0.55, -0.9),
+            (-100.0, -0.54, 0.0),
             (6.0, 5.0, 0.0),
             (6.1, 5.0, 0.9),
         ] {
@@ -1088,7 +1081,7 @@ mod tests {
         }
     }
 
-    /// «Подготовка»: число паспорта слишком большое или слишком малое, действует предел. Выбег не измерен: 3 мс.
+    /// «Подготовка»: число паспорта слишком большое или слишком малое, действует предел. Время выбега: 3 мс и задержка мотора.
     #[test]
     fn preparation_limits() {
         let prepared = |change: fn(&mut ThrottleProfile)| {
@@ -1100,10 +1093,7 @@ mod tests {
         assert_eq!(prepared(|profile| profile.motor_delay_ms = -1.0).motor_delay_ms, 0.0);
         assert_eq!(prepared(|profile| profile.inertia *= 10.0).lookahead_ms, 24.0);
         assert_eq!(prepared(|profile| profile.inertia /= 10.0).lookahead_ms, 8.0);
-        for (coast_ms, expected) in [(None, 5.0), (Some(5.0), 7.0), (Some(20.0), 10.0)] {
-            let controller = PositionController::new(&ThrottleProfile { coast_ms, motor_delay_ms: 2.0, ..LIVE_PROFILE });
-            assert_eq!(controller.friction.coasting_time_ms, expected, "{coast_ms:?}");
-        }
+        assert_eq!(prepared(|profile| profile.motor_delay_ms = 2.0).friction.coasting_time_ms, 5.0);
     }
 
     /// Шаг 4, усреднение: за цикл скорость приближается на 1/4, скорость задания на 1/32, ошибка при слежении на 1/8.
@@ -1186,16 +1176,16 @@ mod tests {
         }
     }
 
-    /// CTRL-27. Сеть 5,5 В: открывать заслонку быстрее 330 %/с мотор не может, а закрывать помогает пружина, 1000 %/с.
+    /// CTRL-27. Сеть 5,5 В: открывать заслонку быстрее 337 %/с мотор не может, а закрывать помогает пружина, 1000 %/с.
     /// Скорость пружины неизвестна: пределы одинаковы. При 14 В мотор быстрее пружины, и пружина предел не уменьшает.
     /// Предел всегда от 200 до 2000 %/с.
     #[test]
     fn low_supply_does_not_slow_the_closing() {
         let mut controller = PositionController::new(&LIVE_PROFILE);
         for (supply_v, spring, setpoint_pct, slowest, fastest) in [
-            (5.5, Some(1000.0), 100.0, 325.0, 335.0),
+            (5.5, Some(1000.0), 100.0, 332.0, 342.0),
             (5.5, Some(1000.0), 0.0, 999.0, 1001.0),
-            (5.5, None, 0.0, 325.0, 335.0),
+            (5.5, None, 0.0, 332.0, 342.0),
             (14.0, Some(1000.0), 0.0, 1550.0, 1600.0),
             (2.0, None, 100.0, 199.0, 201.0),
             (60.0, None, 100.0, 1999.0, 2001.0),
@@ -1268,7 +1258,7 @@ mod tests {
             |profile| profile.back_emf = f32::NAN,
             |profile| profile.viscosity = f32::NAN,
             |profile| profile.motor_delay_ms = f32::NAN,
-            |profile| (profile.friction_avg_v, profile.friction_v) = (f32::NAN, [0.0; TRAVEL_POINTS]),
+            |profile| profile.friction_avg_v = f32::NAN,
         ];
         for (index, spoil) in spoil.iter().enumerate() {
             let mut profile = LIVE_PROFILE;

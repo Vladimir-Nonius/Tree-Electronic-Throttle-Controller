@@ -13,8 +13,8 @@ use super::limits::*;
 use super::measurement::{differ, sensor_supply_ok};
 use super::retained::{Reader, Writer};
 use super::{
-    AxisReading, BridgeStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus, Sensor, Setpoint, StartKind,
-    StopProbeResult, flow_mark,
+    AxisReading, BridgeStatus, CalibrationStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus, Sensor, Setpoint,
+    StartKind, StopProbeResult, flow_mark,
 };
 
 /// Время отключения моста, когда настоящее неизвестно: заведомо «долго» (STRT-06).
@@ -315,7 +315,7 @@ impl Observer {
             Fault::Start(fault) => start_condition(fault, inputs),
             Fault::Program(fault) => program_condition(fault, inputs),
             Fault::Link(fault) => link_condition(fault, inputs.measured),
-            Fault::Calibration(fault) => calibration_condition(fault),
+            Fault::Calibration(fault) => calibration_condition(fault, inputs),
         }
     }
 
@@ -431,10 +431,11 @@ fn link_condition(fault: LinkFault, measured: &Measured) -> bool {
     }
 }
 
-/// Калибровка. Режимов калибровки ещё нет, их условия появятся вместе с ними.
-fn calibration_condition(fault: CalibrationFault) -> bool {
+/// Калибровка. При оборотах управление прекращает её само, поэтому код 81 означает ошибку управления.
+fn calibration_condition(fault: CalibrationFault, inputs: &ProtectionInputs) -> bool {
     match fault {
-        CalibrationFault::EngineRunning | CalibrationFault::ResultRejected => false,
+        CalibrationFault::EngineRunning => !inputs.measured.calibration_allowed(),
+        CalibrationFault::ResultRejected => matches!(inputs.control.calibration_status, CalibrationStatus::Rejected(_)),
     }
 }
 

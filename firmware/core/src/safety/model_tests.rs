@@ -7,12 +7,14 @@ use super::protection::Verdict;
 use super::*;
 
 mod gaps;
+mod grip_calibration;
 mod grip_check;
 mod modes;
 mod saved_state;
 mod start_check;
 mod start_supply;
 mod stop_probe;
+mod throttle_calibration;
 mod throttle_model;
 mod wake_up;
 
@@ -48,8 +50,17 @@ struct Bike {
     grip: f32,
     /// Скорость заслонки, % хода в секунду.
     speed: f32,
+    /// Настоящие параметры заслонки под теми же именами, что в паспорте. Паспорт контроллера может быть другим.
+    real: ThrottleProfile,
+    /// Во сколько раз больше напряжение нужно, чтобы сдвинуть неподвижную заслонку.
+    static_friction: f32,
+    /// Показания датчиков ручки на упорах.
+    grip_ends: [SensorEnds; 2],
+    /// Шум всех показаний, единицы АЦП, среднеквадратичный.
+    noise_raw: f32,
+    dice: Dice,
     /// Напряжения мотора в последних циклах, новое первым: мотор отвечает с задержкой.
-    motor_voltages: [f32; 8],
+    motor_voltages: [f32; 12],
     /// Датчики: основной и аварийный.
     throttle_sensors: [Broken; 2],
     grip_sensors: [Broken; 2],
@@ -90,7 +101,6 @@ impl Bike {
             grip_profile: Some(GRIP_PROFILE),
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
-            spring_reference_ms: Some(110.0),
             reset_count: 0,
         };
         let mut bike = Self {
@@ -99,7 +109,12 @@ impl Bike {
             throttle: 0.0,
             grip: 0.0,
             speed: 0.0,
-            motor_voltages: [0.0; 8],
+            real: throttle_model::KEIHIN,
+            static_friction: throttle_model::STATIC_FRICTION,
+            grip_ends: [ENDS_1, ENDS_2],
+            noise_raw: 0.0,
+            dice: Dice(20_261_228),
+            motor_voltages: [0.0; 12],
             throttle_sensors: [Broken::No; 2],
             grip_sensors: [Broken::No; 2],
             jammed: false,
@@ -152,6 +167,13 @@ impl Bike {
         self.inputs.start_kind = StartKind::None;
     }
 
+    /// Человек дал команду, она действует один цикл.
+    fn command(&mut self, command: HumanCommand) {
+        self.inputs.human_command = command;
+        self.tick();
+        self.inputs.human_command = HumanCommand::None;
+    }
+
     /// Сброс процессора: 15 мс без программы, мост отключён.
     fn reset(&mut self, keep_state: bool) {
         let state = self.controller.retained();
@@ -172,13 +194,7 @@ impl Bike {
 
     fn tick(&mut self) {
         self.time_ms += 1;
-        let blink = self.time_ms % 5 < 2;
-        let sag = self.inputs.throttle_supply_v / 5.0;
-        self.inputs.throttle_raw_1 = powered(raw(self.throttle, &ENDS_1, self.throttle_sensors[0], blink), sag);
-        self.inputs.throttle_raw_2 = powered(raw(self.throttle, &ENDS_2, self.throttle_sensors[1], blink), sag);
-        let (sag_1, sag_2) = (self.inputs.grip_supply_1_v / 5.0, self.inputs.grip_supply_2_v / 5.0);
-        self.inputs.grip_raw_1 = powered(raw(self.grip, &ENDS_1, self.grip_sensors[0], blink), sag_1);
-        self.inputs.grip_raw_2 = powered(raw(self.grip, &ENDS_2, self.grip_sensors[1], blink), sag_2);
+        self.read_sensors();
         self.last = self.controller.step(&self.inputs);
         self.check_always();
         let is_on = self.last.bridge_command.is_on();
@@ -188,6 +204,23 @@ impl Bike {
         self.bridge_was_on = is_on;
         let command_v = self.last.bridge_command.motor_voltage_v().filter(|_| self.inputs.bridge_status == BridgeStatus::Ok);
         self.move_throttle(command_v.map(|volts| self.motor_receives(volts)));
+    }
+
+    fn read_sensors(&mut self) {
+        let sag = self.inputs.throttle_supply_v / 5.0;
+        self.inputs.throttle_raw_1 = self.reading(self.throttle, self.real.sensor_1, self.throttle_sensors[0], sag);
+        self.inputs.throttle_raw_2 = self.reading(self.throttle, self.real.sensor_2, self.throttle_sensors[1], sag);
+        let (sag_1, sag_2) = (self.inputs.grip_supply_1_v / 5.0, self.inputs.grip_supply_2_v / 5.0);
+        self.inputs.grip_raw_1 = self.reading(self.grip, self.grip_ends[0], self.grip_sensors[0], sag_1);
+        self.inputs.grip_raw_2 = self.reading(self.grip, self.grip_ends[1], self.grip_sensors[1], sag_2);
+    }
+
+    /// Показание одного датчика: положение, поломка, шум и питание.
+    fn reading(&mut self, position: f32, ends: SensorEnds, broken: Broken, share_of_nominal: f32) -> u16 {
+        let blink = self.time_ms % 5 < 2;
+        let clean = f32::from(raw(position, &ends, broken, blink));
+        let noise = if self.noise_raw > 0.0 { self.noise_raw * self.dice.normal() } else { 0.0 };
+        ((clean + noise) * share_of_nominal).round() as u16
     }
 
     /// Что обязано быть верно в каждом цикле, что бы ни сломалось.
@@ -235,12 +268,8 @@ fn raw(position: f32, ends: &SensorEnds, broken: Broken, blink: bool) -> u16 {
     (f32::from(ends.closed_raw) + span * shown / 100.0).round() as u16
 }
 
-/// Показание датчика пропорционально его питанию.
-fn powered(raw: u16, share_of_nominal: f32) -> u16 {
-    (f32::from(raw) * share_of_nominal).round() as u16
-}
-
 /// Простые случайные числа: одинаковые при каждом запуске.
+#[derive(Clone, Copy, Debug)]
 struct Dice(u64);
 
 impl Dice {
@@ -253,6 +282,11 @@ impl Dice {
 
     fn percent(&mut self) -> f32 {
         self.next(1001) as f32 / 10.0
+    }
+
+    /// Нормальное распределение, среднеквадратичное отклонение 1: сумма двенадцати равномерных.
+    fn normal(&mut self) -> f32 {
+        (0..12).map(|_| self.next(1000) as f32 / 1000.0).sum::<f32>() - 5.994
     }
 }
 
@@ -818,7 +852,7 @@ fn jam_is_found_through_resets() {
     assert_eq!(bike.last.reaction_level, 4);
 }
 
-/// Состояние помещается в свой размер, а повреждённое не используется.
+/// Состояние помещается в свой размер, а повреждённое не используется: контроллер остаётся прежним.
 #[test]
 fn retained_state_is_checked() {
     let bike = Bike::riding_at(40.0);
@@ -828,11 +862,13 @@ fn retained_state_is_checked() {
     assert!(to.free_bytes() > 0);
 
     let mut state = bike.controller.retained();
-    assert!(Controller::restore(&state).is_some());
+    assert!(Controller::new(None).restore(&state).is_some());
     state[100] ^= 1;
-    assert!(Controller::restore(&state).is_none());
-    assert!(Controller::restore(&state[..50]).is_none());
-    assert!(Controller::restore(&[]).is_none());
+    let mut fresh = Controller::new(None);
+    let before = fresh.retained();
+    for damaged in [&state[..], &state[..50], &[]] {
+        assert_eq!((fresh.restore(damaged), fresh.retained()), (None, before));
+    }
 }
 
 /// SETP-10, SETP-11, код 71: ЭБУ молчит. Задание плавно до 10 %, ручка работает. Связь вернулась: снова ноль.
@@ -879,6 +915,9 @@ fn protection_with(bike: &mut Bike, setpoint_pct: f32, change: impl Fn(&mut Cont
         bridge_off_request: false,
         start_check_result: StartCheckResult::default(),
         gain_at_limit: false,
+        calibration_status: CalibrationStatus::None,
+        new_throttle_profile: None,
+        new_grip_profile: None,
         flow_mark_3: flow_mark(cycle, 3),
     };
     change(&mut control);
@@ -922,7 +961,7 @@ fn codes_at_start(break_it: impl Fn(&mut Bike)) -> Vec<u8> {
 /// Каждый код можно вызвать. У кодов из NO_DATA_YET условия ещё нет: появится источник данных, код уйдёт из списка.
 #[test]
 fn every_code_can_be_triggered() {
-    const NO_DATA_YET: [u8; 5] = [65, 66, 72, 81, 82];
+    const NO_DATA_YET: [u8; 3] = [65, 66, 72];
     let shake = |swing: f32| {
         let mut bike = Bike::riding_at(40.0);
         bike.jammed = true;
@@ -956,6 +995,19 @@ fn every_code_can_be_triggered() {
             bike.inputs.bridge_status = BridgeStatus::Short;
             bike.run(600);
         }
+        bike.codes()
+    };
+    // исправное управление при оборотах само прекращает калибровку: код 81 ловит неисправное
+    let calibration_with_engine_running = || {
+        let mut bike = Bike::riding();
+        protection_with(&mut bike, 0.0, |control| control.mode = Mode::GripCalibration).fault_codes.iter().collect()
+    };
+    let calibration_failed = || {
+        let mut bike = Bike::parked();
+        bike.key_on_and_wake();
+        bike.command(HumanCommand::CalibrateGrip);
+        bike.grip_sensors[0] = Broken::Open;
+        bike.tick();
         bike.codes()
     };
     let last_sensor_stuck = || {
@@ -1001,12 +1053,14 @@ fn every_code_can_be_triggered() {
         (54, codes_after(20.0, 1, |bike| bike.inputs.grip_profile_status = ProfileStatus::BothCopiesDamaged)),
         (55, codes_at_start(|bike| bike.throttle_sensors = [Broken::Offset(10.0); 2])),
         (56, codes_at_start(|bike| bike.jammed = true)),
-        (57, codes_at_start(|bike| bike.inputs.spring_reference_ms = Some(40.0))),
+        (57, codes_at_start(|bike| bike.weaken_the_spring(0.55))),
         (61, after_reset()),
         (62, codes_after(20.0, 1, |bike| bike.inputs.reset_count = 6)),
         (63, alone(0.0, f32::NAN, 0)),
         (64, alone(0.0, 0.0, 1)),
         (71, codes_after(20.0, 1, |bike| bike.inputs.ecu_age_ms = 501)),
+        (81, calibration_with_engine_running()),
+        (82, calibration_failed()),
     ];
     for (code, codes) in &seen {
         assert!(codes.contains(code), "код {code} не появился: {codes:?}");

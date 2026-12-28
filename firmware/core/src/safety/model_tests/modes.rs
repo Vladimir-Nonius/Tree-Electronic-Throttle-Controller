@@ -2,13 +2,6 @@
 use super::*;
 
 impl Bike {
-    /// Человек дал команду, она действует один цикл.
-    fn command(&mut self, command: HumanCommand) {
-        self.inputs.human_command = command;
-        self.tick();
-        self.inputs.human_command = HumanCommand::None;
-    }
-
     fn state(&self) -> (Mode, bool) {
         (self.last.mode, self.last.bridge_command.is_on())
     }
@@ -116,8 +109,7 @@ fn profile_lost_while_riding() {
     assert!((bike.throttle - 60.0).abs() < 1.0);
 }
 
-/// Строка 8 и PROT-06: запрос калибровки снимает уровень 4. Самих калибровок ещё нет, их режим длится один цикл,
-/// просит отключить мост и оставляет управление ждать старта.
+/// Строка 8 и PROT-06: запрос калибровки снимает уровень 4, и она начинается. Первые 400 мс мост отключён в обеих.
 #[test]
 fn accepted_calibration_clears_the_level() {
     for (command, mode) in
@@ -127,9 +119,10 @@ fn accepted_calibration_clears_the_level() {
         (bike.jammed, bike.grip) = (true, 0.0);
         bike.wait(500, |bike| bike.last.reaction_level == 4);
         bike.command(command);
-        assert_eq!((bike.state(), bike.last.reaction_level, bike.codes()), ((mode, false), 0, vec![]));
-        bike.run(500);
-        assert_eq!((bike.state(), bike.last.reaction_level, bike.codes()), (OFF, 0, vec![]));
+        for _ in 0..400 {
+            assert_eq!((bike.state(), bike.last.reaction_level, bike.codes()), ((mode, false), 0, vec![]));
+            bike.tick();
+        }
     }
 }
 
@@ -166,8 +159,6 @@ fn calibration_waits_for_the_sensors() {
     };
     let mut bike = requested();
     bike.wait(20, |bike| bike.last.mode == Mode::ThrottleCalibration);
-    bike.run(1500);
-    assert_eq!(bike.state(), OFF);
 
     let mut bike = requested();
     bike.inputs.engine_rpm = 80.0;

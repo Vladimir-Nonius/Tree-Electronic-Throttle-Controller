@@ -1,14 +1,18 @@
-//! Модель заслонки: её двигают вольты. Инерция, пружина, трение и магниты из живого паспорта.
+//! Модель заслонки: её двигают вольты. По умолчанию заслонка живая, проверки калибровки подставляют другую.
 //!
 //! Сверено с записями 24.12.2026: три падения без мотора и 30 быстрых движений по записанным вольтам, ошибка 0,6 % хода.
 use super::*;
 
 /// Чтобы сдвинуть неподвижную заслонку, нужно больше, чем для движения: около 1 В против 0,8 В, решение 1.
-const STATIC_FRICTION: f32 = 1.3;
+pub const STATIC_FRICTION: f32 = 1.3;
 /// Вязкое трение, В·с/%. Быстрые движения калибровки измеряют только сумму D + B, а вязкость видна по падению без мотора.
 /// Подобрано по нему, сумма осталась как в паспорте.
 const VISCOSITY: f32 = 0.000_66;
-const BACK_EMF: f32 = PROFILE.back_emf + PROFILE.viscosity - VISCOSITY;
+/// Заслонка стенда.
+pub const KEIHIN: ThrottleProfile =
+    ThrottleProfile { viscosity: VISCOSITY, back_emf: PROFILE.back_emf + PROFILE.viscosity - VISCOSITY, ..PROFILE };
+/// Заслонку, которая в покое приоткрыта, ниже положения покоя открывает вторая пружина, В.
+const OPENING_SPRING_V: f32 = 1.6;
 /// С какой долей скорости заслонка отскакивает от упора «закрыто». В записи три падения: с 61 и 85 % это 0,48, со 100 % 0,88.
 /// Почему со 100 % больше, неизвестно. Мотор бьёт ещё сильнее, а насколько упруг упор тогда, не измеряли.
 pub const BOUNCE: f32 = 0.48;
@@ -39,6 +43,11 @@ impl Bike {
         if valid { self.inputs.supply_v } else { limits::SUPPLY_DEFAULT_V }
     }
 
+    /// Пружина ослабла: осталась такая доля её силы.
+    pub fn weaken_the_spring(&mut self, share: f32) {
+        self.real.spring_v = self.real.spring_v.map(|volts| volts * share);
+    }
+
     /// Заслонка движется одну миллисекунду. `None`: мост отключён, мотор не помогает и не тормозит.
     pub fn move_throttle(&mut self, motor_v: Option<f32>) {
         self.motor_voltages.rotate_right(1);
@@ -48,24 +57,32 @@ impl Bike {
             return;
         }
         for step in 0..STEPS {
-            let cycles_ago = (PROFILE.motor_delay_ms - step as f32 / STEPS as f32).ceil() as usize;
-            let motor = motor_v.map_or(0.0, |_| self.motor_voltages[cycles_ago] - BACK_EMF * self.speed);
-            let held_back = PROFILE.spring_at(self.throttle) + PROFILE.cogging_at(self.throttle);
-            self.accelerate(motor - held_back - VISCOSITY * self.speed);
+            let cycles_ago = (self.real.motor_delay_ms - step as f32 / STEPS as f32).ceil() as usize;
+            let motor = motor_v.map_or(0.0, |_| self.motor_voltages[cycles_ago] - self.real.back_emf * self.speed);
+            self.accelerate(motor - self.spring_v() - self.magnets_v() - self.real.viscosity * self.speed);
         }
+    }
+
+    /// Пружина закрывает заслонку до положения покоя. Дальше её нет, а у приоткрытой заслонки вторая пружина тянет назад.
+    fn spring_v(&self) -> f32 {
+        if self.throttle < self.real.rest_pct { -OPENING_SPRING_V } else { self.real.spring_at(self.throttle) }
+    }
+
+    fn magnets_v(&self) -> f32 {
+        if self.real.cogging_period_pct == 0.0 { 0.0 } else { self.real.cogging_at(self.throttle) }
     }
 
     /// Силы, кроме трения, складываются в `push_v`. Трение не пускает неподвижную заслонку и тормозит движущуюся.
     fn accelerate(&mut self, push_v: f32) {
-        let friction_v = PROFILE.friction_at(self.throttle);
+        let friction_v = self.real.friction_avg_v;
         let at_closed_stop = self.throttle <= 0.0 && push_v < 0.0;
-        if self.speed.abs() < STANDS_PCT_S && (push_v.abs() <= friction_v * STATIC_FRICTION || at_closed_stop) {
+        if self.speed.abs() < STANDS_PCT_S && (push_v.abs() <= friction_v * self.static_friction || at_closed_stop) {
             self.speed = 0.0;
             return;
         }
         let direction = if self.speed.abs() < STANDS_PCT_S { push_v.signum() } else { self.speed.signum() };
         let before = self.speed;
-        self.speed += (push_v - friction_v * direction) / PROFILE.inertia * STEP_S;
+        self.speed += (push_v - friction_v * direction) / self.real.inertia * STEP_S;
         if before * self.speed < 0.0 {
             self.speed = 0.0; // остановилась, дальше решает трение покоя
         }

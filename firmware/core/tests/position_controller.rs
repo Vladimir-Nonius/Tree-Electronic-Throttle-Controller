@@ -13,11 +13,16 @@ use tetc_core::Drive;
 use tetc_core::nazhim::{NCfg, Nazhim};
 use tetc_core::pasport::Passport;
 use tetc_core::safety::control::position_controller::{PositionController, PositionControllerInputs};
-use tetc_core::safety::limits::{CURRENT_LIMIT_A, VELOCITY_WINDOW_MS};
+use tetc_core::safety::limits::{COAST_MS, CURRENT_LIMIT_A, VELOCITY_WINDOW_MS};
 use tetc_core::safety::{SensorEnds, ThrottleProfile};
 use tetc_core::zapis::ev;
 
-/// Паспорт прежней программы под именами реестра.
+/// Прежнему регулятору тот же паспорт, что и новому: трение одно на весь ход, время выбега одно на все заслонки.
+fn with_single_friction(old: Passport) -> Passport {
+    Passport { fric_open: [-1.0; _], coast_ms: COAST_MS, ..old }
+}
+
+/// Паспорт прежней программы под именами реестра. За сколько заслонку закрывает пружина, он не хранил: измерено тогда же.
 fn throttle_profile(old: &Passport) -> ThrottleProfile {
     let ends = |closed: f32, open: f32| SensorEnds { closed_raw: closed.round() as u16, open_raw: open.round() as u16 };
     ThrottleProfile {
@@ -25,8 +30,8 @@ fn throttle_profile(old: &Passport) -> ThrottleProfile {
         sensor_2: ends(old.map.r2_closed, old.map.r2_open),
         main_sensor: 1,
         rest_pct: old.map.lh,
+        spring_closing_time_ms: 110.0,
         spring_v: old.map.hold_open,
-        friction_v: old.fric_open,
         friction_avg_v: old.map.fric,
         inertia: old.dynm.j,
         back_emf: old.dynm.d,
@@ -34,7 +39,6 @@ fn throttle_profile(old: &Passport) -> ThrottleProfile {
         motor_delay_ms: old.dynm.dead_ms,
         cogging_period_pct: if old.cog_ok() { old.cog_per } else { 0.0 },
         cogging_v: old.cog_c,
-        coast_ms: old.coast_ms.is_finite().then_some(old.coast_ms),
         motor_resistance_ohm: old.r_nom,
     }
 }
@@ -72,7 +76,7 @@ impl Control {
             setpoint_pct,
             position_pct,
             velocity_pct_s,
-            spring_closing_speed_pct_s: Some(100.0 / 0.11),
+            spring_closing_speed_pct_s: Some(100.0 / (self.profile.spring_closing_time_ms * 1e-3)),
             supply_v: self.supply_v,
             motor_voltage_min_v: known_limits.0,
             motor_voltage_max_v: known_limits.1,
@@ -103,7 +107,7 @@ fn without_adaptation(settings: NCfg) -> NCfg {
 fn compare(name: &str, supply_share: f32, current_limit_a: f32, adapts: bool) -> (usize, f32) {
     let run = recording(name);
     let settings = if adapts { run.nastroyki } else { without_adaptation(run.nastroyki) };
-    let mut old = Nazhim::new(run.pasport, settings);
+    let mut old = Nazhim::new(with_single_friction(run.pasport), settings);
     let mut new = Control::new(throttle_profile(&run.pasport), supply_share * run.bort, current_limit_a, adapts);
     let (mut changed, mut largest) = (0, 0.0f32);
     for [setpoint, raw_1, raw_2] in run.takty {
@@ -120,16 +124,16 @@ fn compare(name: &str, supply_share: f32, current_limit_a: f32, adapts: bool) ->
 }
 
 /// CTRL-19: числа таблицы «Отличия от прежней программы». Сила мотора закреплена, границы прежние: отличаются только x_avg и
-/// время наблюдения, а записи, которых они не касаются, совпадают целиком. Все отличия вместе: 47 759 циклов.
+/// время наблюдения, а записи, которых они не касаются, совпадают целиком. Все отличия вместе: 48 228 циклов.
 #[test]
 fn recordings_differ_only_as_intended() {
     let same_limits = RECORDINGS.map(|name| compare(name, 0.95, 6.0, false));
-    assert_eq!(same_limits.map(|(changed, _)| changed), [119, 0, 7, 0, 0, 1, 137]);
+    assert_eq!(same_limits.map(|(changed, _)| changed), [121, 0, 7, 0, 0, 1, 137]);
     for (name, (changed, largest)) in RECORDINGS.iter().zip(same_limits) {
         assert!(changed > 0 || largest < 0.000_01, "{name}: {largest} В");
     }
     let changed = RECORDINGS.map(|name| compare(name, 1.0, CURRENT_LIMIT_A, true).0);
-    assert_eq!(changed, [3506, 115, 65, 79, 8966, 6026, 29_002]);
+    assert_eq!(changed, [3521, 115, 56, 76, 8966, 6025, 29_469]);
 }
 
 /// Простые случайные числа: одинаковые при каждом запуске.
@@ -148,13 +152,12 @@ impl Dice {
     }
 }
 
-/// Другая заслонка: иные инерция, задержка, магниты и время выбега.
+/// Другая заслонка: иные инерция, задержка и магниты.
 fn another_throttle(dice: &mut Dice) -> Passport {
-    let mut passport = grusha::pasport();
+    let mut passport = with_single_friction(grusha::pasport());
     passport.dynm.j *= dice.between(0.6, 1.6);
     passport.dynm.dead_ms = dice.between(1.0, 6.0);
     passport.map.lh = dice.between(-0.05, 0.05);
-    passport.coast_ms = if dice.one_of(3) { f32::NAN } else { dice.between(0.5, 12.0) };
     passport.cog_per = if dice.one_of(3) { f32::NAN } else { dice.between(2.0, 9.0) };
     passport
 }

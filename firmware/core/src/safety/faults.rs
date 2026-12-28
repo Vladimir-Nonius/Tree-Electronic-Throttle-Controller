@@ -198,7 +198,7 @@ pub const FAULT_TABLE: [FaultRow; FAULT_COUNT] = [
     row(11, Fault::Grip(GripFault::OneSensorLost), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
     row(12, Fault::Grip(GripFault::SensorsDisagree), MISMATCH_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
     row(13, Fault::Grip(GripFault::BothSensorsLost), SENSOR_FAULT_TIME_MS, 2, YES, NO, START | NORMAL | FORCED, Gradual),
-    row(14, Fault::Grip(GripFault::SupplyOutOfRange), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED, Gradual),
+    row(14, Fault::Grip(GripFault::SupplyOutOfRange), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_GRIP, Gradual),
     row(15, Fault::Grip(GripFault::OpenAtStart), 0, 1, YES, NO, START, AtOnce),
     // 2. Датчики заслонки
     row(21, Fault::Throttle(ThrottleFault::OneSensorLost), SENSOR_FAULT_TIME_MS, 1, YES, NO, START | NORMAL | FORCED | CAL_THROTTLE, Gradual),
@@ -245,7 +245,7 @@ pub const FAULT_TABLE: [FaultRow; FAULT_COUNT] = [
     row(72, Fault::Link(LinkFault::UsbDataLost), USB_TIMEOUT_MS, 0, NO, NO, ALL, AtOnce),
     // 8. Калибровка
     row(81, Fault::Calibration(CalibrationFault::EngineRunning), 0, 0, NO, YES, CAL_THROTTLE | CAL_GRIP, AtOnce),
-    row(82, Fault::Calibration(CalibrationFault::ResultRejected), 0, 0, NO, NO, CAL_THROTTLE, AtOnce),
+    row(82, Fault::Calibration(CalibrationFault::ResultRejected), 0, 0, NO, NO, ALL, AtOnce),
 ];
 
 /// Счётчик одной неисправности. Измерение и защита считают время одинаково, поэтому счётчик общий (MEAS-06, PROT-03).

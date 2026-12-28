@@ -5,7 +5,7 @@ use super::faults::{Decay, FaultCounter};
 use super::limits::*;
 use super::retained::{Reader, Writer};
 use super::{
-    AxisReading, GripZeroStatus, Inputs, Measured, Previous, ProfileStatus, Sensor, SensorEnds, StartKind, StopProbeResult,
+    AxisReading, GripZeroStatus, Inputs, Measured, Mode, Previous, ProfileStatus, Sensor, SensorEnds, StartKind, StopProbeResult,
     engine_stopped, flow_mark,
 };
 
@@ -67,8 +67,13 @@ impl Measurement {
             self.sensors_ready = engine_turns || self.sensors_woke_up(inputs, throttle_positions, grip_positions);
         }
         let (position, grip) = if self.sensors_ready {
+            let position = if previous.mode == Mode::ThrottleCalibration {
+                position_in_calibration(inputs, &self.supplies)
+            } else {
+                self.throttle.step(throttle_positions, &THROTTLE_RULES)
+            };
             let engine_stopped = engine_stopped(inputs.engine_rpm, engine_rpm_valid);
-            (self.throttle.step(throttle_positions, &THROTTLE_RULES), self.measure_grip(cycle, grip_positions, engine_stopped))
+            (position, self.measure_grip(cycle, grip_positions, engine_stopped))
         } else {
             (AxisReading::default(), AxisReading::default())
         };
@@ -93,7 +98,10 @@ impl Measurement {
             throttle_profile: inputs.throttle_profile,
             throttle_profile_status: inputs.throttle_profile_status,
             grip_profile_status: inputs.grip_profile_status,
-            spring_reference_ms: inputs.spring_reference_ms,
+            throttle_raw_1: corrected(inputs.throttle_raw_1, self.supplies.throttle),
+            throttle_raw_2: corrected(inputs.throttle_raw_2, self.supplies.throttle),
+            grip_raw_1: corrected(inputs.grip_raw_1, self.supplies.grip_1),
+            grip_raw_2: corrected(inputs.grip_raw_2, self.supplies.grip_2),
             flow_mark_1: flow_mark(cycle, 1),
         }
     }
@@ -165,16 +173,31 @@ impl Measurement {
 
 /// Положение, % хода, по показанию и двум упорам из паспорта (MEAS-01, MEAS-02, MEAS-03).
 fn position_pct(raw: u16, supply_correction: f32, ends: &SensorEnds) -> Option<f32> {
-    let reading = f32::from(raw);
-    if !(RAW_MIN_SHARE * RAW_FULL_SCALE..=RAW_MAX_SHARE * RAW_FULL_SCALE).contains(&reading) {
-        return None;
-    }
-    if ends.closed_raw == ends.open_raw {
+    if !raw_in_range(raw) || ends.closed_raw == ends.open_raw {
         return None; // паспорт без хода: вычислять не по чему
     }
-    let closed = f32::from(ends.closed_raw);
-    let travel = f32::from(ends.open_raw) - closed;
-    Some((reading * supply_correction - closed) / travel * 100.0)
+    Some(ends.position_pct(f32::from(raw) * supply_correction))
+}
+
+/// Показание в допустимых пределах: ни обрыва, ни замыкания (MEAS-03).
+pub fn raw_in_range(raw: u16) -> bool {
+    (RAW_MIN_SHARE * RAW_FULL_SCALE..=RAW_MAX_SHARE * RAW_FULL_SCALE).contains(&f32::from(raw))
+}
+
+/// Показание, каким оно было бы при питании `sensor_supply_nominal_v` (MEAS-02).
+fn corrected(raw: u16, supply_correction: f32) -> u16 {
+    (f32::from(raw) * supply_correction + 0.5) as u16
+}
+
+/// Упоры калибровки заслонки: вся шкала. Тогда положение датчика это доля шкалы, %.
+const WHOLE_SCALE: SensorEnds = SensorEnds { closed_raw: 0, open_raw: u16::MAX };
+
+/// Идёт калибровка заслонки. Прежнему паспорту и прежним выводам о датчиках не верят, проверяют только пределы показания (MEAS-35).
+fn position_in_calibration(inputs: &Inputs, supplies: &SupplyCorrections) -> AxisReading {
+    let main_pct = position_pct(inputs.throttle_raw_1, supplies.throttle, &WHOLE_SCALE);
+    let backup_pct = position_pct(inputs.throttle_raw_2, supplies.throttle, &WHOLE_SCALE);
+    let pct = main_pct.or(backup_pct);
+    AxisReading { main_pct, backup_pct, pct, valid: pct.is_some(), measured_now: pct.is_some() }
 }
 
 /// Поправки на питание датчиков: показание умножают на них (MEAS-02).
@@ -994,11 +1017,9 @@ mod tests {
         assert!(measurement.confirm_ignition(true));
     }
 
-    /// Данные ЭБУ старше 500 мс и обороты, которые не являются числом, недостоверны. Напряжение сети 2,9 В тоже.
-    #[test]
-    fn ecu_and_supply_validity() {
-        let profile = ThrottleProfile { sensor_1: ENDS, sensor_2: ENDS, ..LIVE_PROFILE };
-        let mut inputs = Inputs {
+    /// Включение зажигания, все показания 10 000.
+    fn inputs(profile: &ThrottleProfile) -> Inputs<'_> {
+        Inputs {
             throttle_raw_1: 10_000,
             throttle_raw_2: 10_000,
             grip_raw_1: 10_000,
@@ -1006,21 +1027,27 @@ mod tests {
             throttle_supply_v: 5.0,
             grip_supply_1_v: 5.0,
             grip_supply_2_v: 5.0,
-            supply_v: 2.9,
+            supply_v: 13.0,
             bridge_status: BridgeStatus::Ok,
             engine_rpm: 0.0,
-            ecu_age_ms: 500,
+            ecu_age_ms: 0,
             add_request_pct: 0.0,
             start_kind: StartKind::Ignition,
             ignition_on: true,
             human_command: HumanCommand::None,
-            throttle_profile: &profile,
+            throttle_profile: profile,
             grip_profile: Some(GripProfile { sensor_1: ENDS, sensor_2: ENDS, main_sensor: 1 }),
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
-            spring_reference_ms: None,
             reset_count: 0,
-        };
+        }
+    }
+
+    /// Данные ЭБУ старше 500 мс и обороты, которые не являются числом, недостоверны. Напряжение сети 2,9 В тоже.
+    #[test]
+    fn ecu_and_supply_validity() {
+        let profile = ThrottleProfile { sensor_1: ENDS, sensor_2: ENDS, ..LIVE_PROFILE };
+        let mut inputs = Inputs { supply_v: 2.9, ecu_age_ms: 500, ..inputs(&profile) };
         let mut measurement = Measurement::blank();
         let fresh = measurement.step(1, &inputs, &Previous::unknown());
         assert!(fresh.engine_rpm_valid && fresh.request_valid && fresh.engine_stopped() && !fresh.supply_valid);
@@ -1030,5 +1057,50 @@ mod tests {
         inputs.ecu_age_ms = 0;
         inputs.engine_rpm = f32::NAN;
         assert!(!measurement.step(3, &inputs, &Previous::unknown()).engine_rpm_valid);
+    }
+
+    /// MEAS-02. Калибровки получают показания с поправкой: 10 000 · 5,0 / 4,8 = 10 417. Питание вне пределов: поправка прежняя,
+    /// а пока её не было, показание не изменяют. У каждого датчика ручки питание своё.
+    #[test]
+    fn readings_are_corrected_by_supply() {
+        let profile = LIVE_PROFILE;
+        let mut inputs = Inputs { throttle_supply_v: 4.0, grip_supply_2_v: 4.8, ..inputs(&profile) };
+        let mut measurement = Measurement::blank();
+        let mut readings = |inputs: &Inputs| {
+            let measured = measurement.step(1, inputs, &Previous::unknown());
+            [measured.throttle_raw_1, measured.throttle_raw_2, measured.grip_raw_1, measured.grip_raw_2]
+        };
+        assert_eq!(readings(&inputs), [10_000, 10_000, 10_000, 10_417]);
+        inputs.start_kind = StartKind::None;
+        (inputs.throttle_supply_v, inputs.grip_supply_1_v) = (4.8, 4.8);
+        assert_eq!(readings(&inputs), [10_417; 4]);
+        (inputs.throttle_supply_v, inputs.grip_supply_1_v, inputs.grip_supply_2_v) = (5.6, 4.0, 5.0);
+        assert_eq!(readings(&inputs), [10_417, 10_417, 10_417, 10_000]);
+    }
+
+    /// MEAS-35. Идёт калибровка заслонки, прежний паспорт никуда не годится: у датчиков нет хода. Положение это доля шкалы,
+    /// 10 000 / 65 535 = 15,26 %, и скачок на полшкалы датчику прощают. Недостоверно только показание вне 2–98 % шкалы.
+    #[test]
+    fn position_while_calibrating() {
+        let nothing = SensorEnds { closed_raw: 0, open_raw: 0 };
+        let profile = ThrottleProfile { sensor_1: nothing, sensor_2: nothing, ..LIVE_PROFILE };
+        let mut inputs = Inputs { start_kind: StartKind::None, throttle_raw_2: 40_000, ..inputs(&profile) };
+        let mut measurement = Measurement::blank();
+        let calibrating = Previous { mode: Mode::ThrottleCalibration, ..Previous::unknown() };
+        let mut position = |inputs: &Inputs, previous: &Previous| measurement.step(1, inputs, previous).position;
+        for (raw_1, main_pct) in [(10_000, Some(15.259)), (43_000, Some(65.614)), (1_310, None), (64_225, None), (0, None)] {
+            inputs.throttle_raw_1 = raw_1;
+            let reading = position(&inputs, &calibrating);
+            let near = |value: Option<f32>, expected: Option<f32>| match (value, expected) {
+                (Some(value), Some(expected)) => (value - expected).abs() < 0.001,
+                (value, expected) => value == expected,
+            };
+            assert!(near(reading.main_pct, main_pct) && near(reading.backup_pct, Some(61.036)), "{raw_1}: {reading:?}");
+            assert!(reading.valid && near(reading.pct, main_pct.or(Some(61.036))), "{raw_1}: {reading:?}");
+        }
+        inputs.throttle_raw_2 = 65_000;
+        assert!(!position(&inputs, &calibrating).valid);
+        inputs.throttle_raw_1 = 10_000;
+        assert!(position(&inputs, &calibrating).valid && !position(&inputs, &Previous::unknown()).valid);
     }
 }
