@@ -36,18 +36,18 @@
 <g stroke="#2c7a4b"><rect x="420" y="446" width="224" height="42" rx="6"/><rect x="420" y="494" width="224" height="42" rx="6"/></g>
 </g>
 <g font-size="14" font-weight="700" fill="#1d2b3a" text-anchor="middle"><text x="532" y="106">штатный режим</text><text x="532" y="154">стартовая проверка</text><text x="532" y="242" fill="#7d1813">принудительное закрытие</text><text x="532" y="290" fill="#7d1813">закрытие без обратной связи</text><text x="532" y="378">отключено</text><text x="532" y="464" fill="#1d5a36">калибровка заслонки</text><text x="532" y="512" fill="#1d5a36">калибровка ручки газа</text></g>
-<g font-size="12" fill="#4a5a69" text-anchor="middle"><text x="532" y="122">обычная езда</text><text x="532" y="170">после включения зажигания</text><text x="532" y="258">заслонка открыта больше задания</text><text x="532" y="306">положение заслонки неизвестно</text><text x="532" y="394">зажигание выключено, уровень 4</text><text x="532" y="480">двигает её и измеряет</text><text x="532" y="528">мост отключён, измеряет датчики</text></g>
+<g font-size="12" fill="#4a5a69" text-anchor="middle"><text x="532" y="122">обычная езда</text><text x="532" y="170">после включения зажигания</text><text x="532" y="258">заслонка открыта больше задания</text><text x="532" y="306">положение заслонки неизвестно</text><text x="532" y="394">зажигание выключено, уровень 4</text><text x="532" y="480">двигает её, сначала без регулятора</text><text x="532" y="528">мост отключён, измеряет датчики</text></g>
 <!-- регулятор и часть 4 -->
 <g fill="#fff" stroke="#1c5f9e" stroke-width="1.6"><rect x="690" y="70" width="156" height="116" rx="7"/><rect x="690" y="216" width="156" height="100" rx="7"/></g>
 <g font-size="15" font-weight="700" fill="#1d2b3a" text-anchor="middle"><text x="768" y="93">Регулятор</text><text x="768" y="240">4. Ограничение</text><text x="768" y="258">напряжения</text></g>
 <g font-size="12.5" fill="#4a5a69" text-anchor="middle"><text x="768" y="114">шесть шагов:</text><text x="768" y="131">сравнивает заслонку</text><text x="768" y="148">с заданием, вычисляет</text><text x="768" y="165">нужное напряжение</text><text x="768" y="280">ток и напряжение</text><text x="768" y="297">не больше разрешённых</text></g>
-<g fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)"><path d="M654 127 H688"/><path d="M768 186 V214"/><path d="M654 266 H688"/></g>
+<g fill="none" stroke="#33475b" stroke-width="1.8" marker-end="url(#k)"><path d="M654 127 H688"/><path d="M768 186 V214"/><path d="M654 266 H688"/><path d="M654 455 H706 V318" stroke="#2c7a4b"/></g>
 <!-- выход -->
 <rect x="902" y="216" width="100" height="196" rx="7" fill="#fbe3cc" stroke="#b3541a" stroke-width="1.8"/>
 <text x="952" y="252" font-size="15" font-weight="700" fill="#8a3f12" text-anchor="middle">Защита</text>
 <g font-size="12.5" fill="#5a4636" text-anchor="middle"><text x="952" y="274">она одна</text><text x="952" y="291">управляет</text><text x="952" y="308">мостом</text></g>
 <path d="M846 266 H900" fill="none" stroke="#b3541a" stroke-width="3" marker-end="url(#z)"/><path d="M654 381 H900" fill="none" stroke="#b3541a" stroke-width="1.8" marker-end="url(#z)"/>
-<g font-size="12.5" fill="#8a3f12"><text x="757" y="373" text-anchor="middle">просьба отключить мост</text><text x="881" y="256" text-anchor="middle" font-weight="700">U, В</text></g>
+<g font-size="12.5" fill="#8a3f12"><text x="714" y="373">просьба отключить мост</text><text x="881" y="256" text-anchor="middle" font-weight="700">U, В</text></g>
 <rect x="884" y="432" width="118" height="128" rx="7" fill="#e9f6ee" stroke="#2c7a4b" stroke-width="1.8"/>
 <text x="943" y="456" font-size="15" font-weight="700" fill="#1d5a36" text-anchor="middle">Паспорта</text>
 <g font-size="12.5" fill="#1d5a36" text-anchor="middle"><text x="943" y="477">заслонки и ручки,</text><text x="943" y="494">хранит</text><text x="943" y="511">слой платы,</text><text x="943" y="528">приходят через</text><text x="943" y="545">измерение</text></g>

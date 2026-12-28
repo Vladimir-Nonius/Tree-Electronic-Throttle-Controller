@@ -71,15 +71,15 @@
 ```
 K_p = J · position_bandwidth_rad_s²
 T   = огр( lookahead_share · J / (D + B), от lookahead_min_ms до lookahead_max_ms )
-U_h = наибольшее из H(x) + F(x) в точках таблицы
+U_h = наибольшее из H(x) в точках таблицы + F
 
-a1  = (impulse_force − impulse_friction) · F_0 / J          разгон импульсом
-a2  = impulse_friction · F_0 / J                            торможение трением
+a1  = (impulse_force − impulse_friction) · F / J            разгон импульсом
+a2  = impulse_friction · F / J                              торможение трением
 начальное g  = 0,5 · a1 · (1 + a1 / a2) · 1e-6              %/мс²
-время выбега = наименьшее( coast_ms, coast_max_ms ) + motor_delay_ms
+время выбега = coast_ms + motor_delay_ms
 ```
 
-- Если `coast_ms` не измерен, вместо него берут `coast_default_ms`.
+- `coast_ms` одно для всех заслонок, калибровка его не измеряет. На записях прогонов вместо 3,5 мс взяли 3, и напряжение изменилось в 20 циклах из 86 141.
 - Задержку `motor_delay_ms` везде берут не больше `motor_delay_max_ms`.
 
 **Значения из таблиц паспорта:**
@@ -87,7 +87,6 @@ a2  = impulse_friction · F_0 / J                            торможени�
 | таблица | между точками | особые случаи |
 |---|---|---|
 | H(x) | по прямой, за краями крайнее значение | x меньше x_0: ноль |
-| F(x) | значение ближайшей точки, посередине берут правую | x меньше x_0 или точка не измерена: F_0 |
 | C(x) | по прямой, после точки 15 идёт точка 0 | магниты не измерены: ноль |
 
 ```
@@ -334,7 +333,7 @@ C_a = C( x + v · motor_delay_ms, но от 0 до 100 % ) · огр( 2 − |v| 
 
 P   = J · a_r + B · v_r + H_a + C_a
 
-motor_voltage_request_v = k_m · ( P + F( r_f ) · s + K_p · e ) + D · v_r
+motor_voltage_request_v = k_m · ( P + F · s + K_p · e ) + D · v_r
                           k_m · P + D · v_r                 на упоре
 ```
 
@@ -345,7 +344,7 @@ motor_voltage_request_v = k_m · ( P + F( r_f ) · s + K_p · e ) + D · v_r
 | H_a | возвратную пружину | расчёт |
 | C_a | магниты мотора. На большой скорости равно нулю | расчёт |
 | D · v_r | напряжение, которое мотор создаёт при вращении | расчёт |
-| F( r_f ) · s | трение | расчёт и обратная связь |
+| F · s | трение | расчёт и обратная связь |
 | K_p · e | ошибку положения | обратная связь |
 
 Это напряжение ещё не ограничено. Его ограничивает [управление](control.ru.md#ограничение-напряжения), одинаково для всех режимов.
@@ -363,8 +362,8 @@ motor_voltage_request_v = k_m · ( P + F( r_f ) · s + K_p · e ) + D · v_r
    и |v_r| > adapt_speed_min
    и adapt_pos_min < r_f < adapt_pos_max
    и |e| < adapt_error_max:
-    P1  = P + F( r_f ) · знак( v_r )
-    z   = k_m · ( F( r_f ) · (s − знак( v_r )) + K_p · e )
+    P1  = P + F · знак( v_r )
+    z   = k_m · ( F · (s − знак( v_r )) + K_p · e )
     k_m ← огр( k_m + dt / adapt_time_s · z · P1 / (P1² + adapt_voltage_v²),
                от motor_gain_min до motor_gain_max )
 
