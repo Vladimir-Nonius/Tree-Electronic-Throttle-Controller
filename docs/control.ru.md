@@ -260,7 +260,11 @@ motor_voltage_request_v = 0,   bridge_off_request = да
 | 4, 5, 6 | «не принята», причина `FaultFound` |
 | 7 | «не принята», причина `EngineTurns` |
 
-Запрет моста и уровень 1 или 2 таблица режимов не проверяет. Их проверяет сама калибровка.
+Запрет моста, уровни 1 и 2 и код 46 таблица режимов не проверяет. Их проверяет сама калибровка.
+
+Пока датчики просыпаются, действует режим «отключено». Калибровка ещё не началась, поэтому `calibration_status` это «нет», и время не идёт.
+
+Прежнему паспорту калибровка не верит. Поэтому после неё x_s неизвестно, и закрытие без обратной связи просит отключить мост.
 
 ## Ограничение напряжения
 
@@ -279,11 +283,12 @@ motor_voltage_v = огр( motor_voltage_request_v, от U_min до U_max )
 
 | вход | какая часть использует |
 |---|---|
-| `start_kind`, `ignition_on`, `human_command`, `sensors_ready`, `reaction_level`, `fault_codes`, `throttle_profile_status`, `grip_profile_status` | выбор режима |
+| `start_kind`, `ignition_on`, `human_command`, `sensors_ready`, `throttle_profile_status`, `grip_profile_status` | выбор режима |
+| `reaction_level`, `fault_codes` | выбор режима, обе калибровки |
 | `setpoint_pct` | штатный режим, выбор режима |
 | `position_pct` | общие величины, регулятор, закрытие без обратной связи, стартовая проверка |
 | `position_main_pct`, `position_backup_pct`, `position_main_valid`, `position_backup_valid` | выбор режима, стартовая проверка |
-| `supply_v`, `supply_valid` | общие величины, стартовая проверка |
+| `supply_v`, `supply_valid` | общие величины, стартовая проверка, калибровка заслонки |
 | `throttle_profile` | общие величины, регулятор, закрытие без обратной связи |
 | `bridge_off_ms` | регулятор, стартовая проверка |
 | `bridge_status`, `throttle_supply_v` | стартовая проверка |
