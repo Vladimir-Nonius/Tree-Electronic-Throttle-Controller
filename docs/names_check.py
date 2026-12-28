@@ -219,13 +219,5 @@ for n, c in signaly:
 # 9. имя числа строчными буквами означало бы в программе другую величину
 beda += [f'{n.lower()}: так в реестре называется число, а в программе это переменная' for n, _, _ in konstanty if re.search(r'\b' + n.lower() + r'\b', vse)]
 
-# Разошлись, но решает владелец проекта
-ZHDUT_SOGLASIYA = {
-    ('реестр', 'feedforward_v'): 'удалить: новый регулятор её не вычисляет', ('реестр', 'feedback_v'): 'удалить: то же',
-    ('реестр', 'integral_v'): 'удалить: то же', ('измерение', 'grip_measured_now'): 'вписать в таблицу архитектуры',
-    ('измерение', 'position_measured_now'): 'та же часть у заслонки, её никто не берёт',
-    (PLATA, 'throttle_profile_status'): 'хозяин слой платы, а не измерение', (PLATA, 'grip_profile_status'): 'то же',
-}
-beda += [f'{f}: {n} нет в {"программе" if f == "реестр" else "архитектуре"}' for f, n in sorted(lishnie - ZHDUT_SOGLASIYA.keys())]
-beda += [f'names_check.py: {f}, {n}: уже сходится, убрать из ZHDUT_SOGLASIYA' for f, n in sorted(ZHDUT_SOGLASIYA.keys() - lishnie)]
+beda += [f'{f}: {n} нет в {"программе" if f == "реестр" else "архитектуре"}' for f, n in sorted(lishnie)]
 sys.exit('\n'.join(beda) or 0)
