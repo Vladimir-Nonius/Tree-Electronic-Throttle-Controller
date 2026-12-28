@@ -24,11 +24,15 @@ impl ThrottleProfile {
         if position_pct < self.rest_pct { self.friction_avg_v } else { measured.unwrap_or(self.friction_avg_v) }
     }
 
+    /// U_h: наибольшая по ходу сумма H и F. Столько вольт хватит удержать заслонку в любом положении.
+    pub fn holding_max_v(&self) -> f32 {
+        let points = (0..TRAVEL_POINTS).map(|point| point as f32 * TRAVEL_STEP_PCT);
+        points.map(|position| self.spring_at(position) + self.friction_at(position)).fold(0.0, f32::max)
+    }
+
     /// C(x): сколько вольт уравновешивает магниты. Таблица описывает один период, точка стоит в середине своей доли.
+    /// Если магниты не измерены, период ноль, и вызывать эту функцию нельзя.
     pub fn cogging_at(&self, position_pct: f32) -> f32 {
-        if self.cogging_period_pct == 0.0 {
-            return 0.0;
-        }
         let points = COGGING_POINTS as f32;
         let place = frac(position_pct / self.cogging_period_pct) * points - 0.5;
         between_points(&self.cogging_v, if place < 0.0 { place + points } else { place })
@@ -51,9 +55,9 @@ mod tests {
     /// Точка i таблиц равна i, магниты имеют период 4 %.
     fn profile() -> ThrottleProfile {
         ThrottleProfile {
-            rest_pct: 1.0,
+            rest_pct: 1.4,
             spring_v: core::array::from_fn(|point| point as f32),
-            friction_v: core::array::from_fn(|point| if point == 20 { 0.0 } else { point as f32 }),
+            friction_v: core::array::from_fn(|point| if point >= 20 { 0.05 * (point as f32 - 20.0) } else { point as f32 }),
             friction_avg_v: 0.8,
             cogging_period_pct: 4.0,
             cogging_v: core::array::from_fn(|point| point as f32),
@@ -64,25 +68,24 @@ mod tests {
     /// H: между точками прямая, за краями крайнее значение, закрытее положения покоя ноль.
     #[test]
     fn spring() {
-        for (position, expected) in [(0.99, 0.0), (1.0, 0.4), (5.0, 2.0), (6.0, 2.4), (100.0, 40.0), (103.0, 40.0)] {
+        for (position, expected) in [(1.39, 0.0), (1.4, 0.56), (5.0, 2.0), (6.0, 2.4), (100.0, 40.0), (103.0, 40.0)] {
             assert!((profile().spring_at(position) - expected).abs() < 1e-5, "{position}");
         }
     }
 
-    /// F: ближайшая точка, посередине правая. Не измерена или закрытее положения покоя: среднее.
+    /// F: ближайшая точка, посередине правая. Точка 20 не измерена или закрытее положения покоя: среднее. Точка 21 это 0,05 В.
     #[test]
     fn friction() {
-        for (position, expected) in [(0.99, 0.8), (3.74, 1.0), (3.75, 2.0), (50.0, 0.8), (103.0, 40.0)] {
+        for (position, expected) in [(1.39, 0.8), (1.4, 1.0), (3.74, 1.0), (3.75, 2.0), (50.0, 0.8), (52.5, 0.05), (103.0, 1.0)] {
             assert_eq!(profile().friction_at(position), expected, "{position}");
         }
     }
 
-    /// C: точка 3 стоит в середине своей доли, 0,875 %. Между точками 15 и 0 тоже прямая. Нет периода, нет и магнитов.
+    /// C: точка 3 стоит в середине своей доли, 0,875 %. Между точками 15 и 0 тоже прямая.
     #[test]
     fn cogging() {
         for (position, expected) in [(0.875, 3.0), (20.875, 3.0), (1.0, 3.5), (4.0, 7.5), (0.0, 7.5)] {
             assert!((profile().cogging_at(position) - expected).abs() < 1e-3, "{position}");
         }
-        assert_eq!(ThrottleProfile { cogging_period_pct: 0.0, ..profile() }.cogging_at(0.875), 0.0);
     }
 }

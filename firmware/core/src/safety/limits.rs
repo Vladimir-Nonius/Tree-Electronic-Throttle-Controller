@@ -71,6 +71,8 @@ pub const CRAWL_POSITION_PCT: f32 = IDLE_POSITION_PCT + 10.0;
 pub const CLOSING_TIME_MS: u32 = 800;
 /// мс: длительность закрытия без обратной связи.
 pub const OPEN_LOOP_CLOSING_TIME_MS: u32 = 600;
+/// доля: наибольший коэффициент заполнения при закрытии без обратной связи.
+pub const OPEN_LOOP_DUTY_MAX: f32 = 0.12;
 /// % хода: наименьшее задание без связи с ЭБУ.
 pub const NO_CAN_SETPOINT_MIN_PCT: f32 = 10.0;
 /// мс: за сколько это задание возрастает.
@@ -225,6 +227,10 @@ pub const ADAPT_SPEED_MIN: f32 = 30.0;
 pub const ADAPT_POS_MIN: f32 = 6.0;
 /// % хода: адаптация работает при положении меньше.
 pub const ADAPT_POS_MAX: f32 = 90.0;
+/// В: адаптация работает, пока напряжение на разгон задания меньше.
+pub const ADAPT_ACCEL_MAX_V: f32 = 0.5;
+/// мс: сколько времени подряд разгон должен быть таким малым.
+pub const ADAPT_STEADY_MS: u32 = 20;
 /// % хода: адаптация работает при ошибке меньше.
 pub const ADAPT_ERROR_MAX: f32 = 3.0;
 /// В: при меньшем напряжении адаптация силы мотора замедляется.
@@ -325,8 +331,6 @@ pub const COGGING_PHASE_SHARE: f32 = 1.0 / 8.0;
 pub const COGGING_SPEED_MIN: f32 = 50.0;
 /// %/с: с этой скорости компенсации магнитов нет.
 pub const COGGING_SPEED_MAX: f32 = 400.0;
-/// мс: усреднение ошибки перед счётом колебаний.
-pub const OSCILLATION_AVG_MS: u32 = 8;
 
 // --- Калибровка. Защита этих чисел не использует ---
 

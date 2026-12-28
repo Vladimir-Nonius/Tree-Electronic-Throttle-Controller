@@ -2,10 +2,10 @@
 //!
 //! Формулы, причины и числа: `docs/regulator.ru.md`. Шаг главы это одна функция, порядок шагов в [`PositionController::step`].
 //! Рядом с именем величины стоит её буква из главы. Плюс открывает заслонку, минус закрывает.
-use super::{S_PER_MS, limit};
+use super::{History, S_PER_MS, limit};
 use crate::chisla::sqrt;
+use crate::safety::ThrottleProfile;
 use crate::safety::limits::*;
-use crate::safety::{TRAVEL_POINTS, ThrottleProfile};
 
 /// dt: период цикла, с.
 const CYCLE_S: f32 = CYCLE_PERIOD_MS as f32 * S_PER_MS;
@@ -19,6 +19,8 @@ pub struct PositionControllerInputs {
     pub position_pct: f32,
     /// v: скорость заслонки.
     pub velocity_pct_s: f32,
+    /// v_s: с такой скоростью заслонку закрывает одна пружина. `None`: не измерена.
+    pub spring_closing_speed_pct_s: Option<f32>,
     /// U_c: напряжение сети.
     pub supply_v: f32,
     /// U_min и U_max: границы напряжения мотора.
@@ -51,12 +53,14 @@ pub struct PositionController {
     motor_delay_ms: f32,
     /// k_m: поправка силы мотора. Сохраняется, когда регулятор начинает заново.
     motor_gain: f32,
-    // Память шагов 1, 3, 4 и 5. Начинается заново вместе с регулятором.
+    // Память шагов. Начинается заново вместе с регулятором.
     filter: SetpointFilter,
     travel: Travel,
     friction: Friction,
     /// H_a прошлого цикла.
     spring_comp_v: f32,
+    /// Сколько циклов подряд задание почти не разгоняется и не тормозит.
+    steady_ms: u32,
 }
 
 impl PositionController {
@@ -67,14 +71,20 @@ impl PositionController {
         Self {
             position_gain: profile.inertia * (POSITION_BANDWIDTH_RAD_S * POSITION_BANDWIDTH_RAD_S),
             lookahead_ms: limit(LOOKAHEAD_SHARE * motor_time_ms, LOOKAHEAD_MIN_MS, LOOKAHEAD_MAX_MS),
-            holding_max_v: holding_max_v(profile),
+            holding_max_v: profile.holding_max_v(),
             motor_delay_ms,
             motor_gain: 1.0,
             filter: SetpointFilter::standing_at(0.0),
             travel: Travel::standing_at(0.0),
             friction: Friction::new(profile, motor_delay_ms),
             spring_comp_v: 0.0,
+            steady_ms: 0,
         }
+    }
+
+    /// k_m.
+    pub fn motor_gain(&self) -> f32 {
+        self.motor_gain
     }
 
     /// Поправка силы мотора дошла до своей границы (CTRL-14).
@@ -104,7 +114,7 @@ impl PositionController {
         self.filter = SetpointFilter::standing_at(setpoint_pct);
         self.travel = Travel::standing_at(setpoint_pct);
         self.friction.start_again(position_pct);
-        self.spring_comp_v = 0.0;
+        (self.spring_comp_v, self.steady_ms) = (0.0, 0);
     }
 
     /// Шаг 1. Сгладить задание: где заслонка должна быть сейчас и с какой скоростью двигаться.
@@ -112,7 +122,9 @@ impl PositionController {
         let spare_v = inputs.supply_v - self.motor_gain * self.holding_max_v;
         let volts_per_speed = profile.back_emf + self.motor_gain * profile.viscosity;
         let rate_limit_pct_s = limit(SPEED_SHARE * spare_v / volts_per_speed, SETPOINT_RATE_MIN, SETPOINT_RATE_MAX);
-        self.filter.step(inputs.setpoint_pct, rate_limit_pct_s, self.motor_delay_ms)
+        // закрывать помогает пружина: даже при просевшей сети этот предел не меньше её скорости (CTRL-27)
+        let closing_limit_pct_s = rate_limit_pct_s.max(inputs.spring_closing_speed_pct_s.unwrap_or(0.0));
+        self.filter.step(inputs.setpoint_pct, rate_limit_pct_s, closing_limit_pct_s, self.motor_delay_ms)
     }
 
     /// Шаг 2. Вычислить ошибку: насколько заслонка отличается от задания, на которое она уже успела ответить.
@@ -138,7 +150,8 @@ impl PositionController {
         } else {
             profile.spring_at(setpoint.filt_pct)
         };
-        let cogging_comp_v = if at_stop { 0.0 } else { self.cogging_comp_v(profile, inputs) };
+        let cogging_known = profile.cogging_period_pct != 0.0;
+        let cogging_comp_v = if at_stop || !cogging_known { 0.0 } else { self.cogging_comp_v(profile, inputs) };
         let motion_v = profile.inertia * setpoint.accel_pct_s2
             + profile.viscosity * setpoint.rate_pct_s
             + self.spring_comp_v
@@ -167,10 +180,14 @@ impl PositionController {
         voltage: &Voltage,
         inputs: &PositionControllerInputs,
     ) {
+        // на разгоне и торможении ошибку даёт задержка мотора, а не его сила: ждём ровного движения
+        let accel_v = profile.inertia * setpoint.accel_pct_s2;
+        self.steady_ms = if accel_v.abs() < ADAPT_ACCEL_MAX_V { self.steady_ms.saturating_add(1) } else { 0 };
+        let steady = self.steady_ms >= ADAPT_STEADY_MS;
         let within_limits = (inputs.motor_voltage_min_v..=inputs.motor_voltage_max_v).contains(&voltage.request_v);
         let moves = setpoint.rate_pct_s.abs() > ADAPT_SPEED_MIN;
         let far_from_stops = setpoint.filt_pct > ADAPT_POS_MIN && setpoint.filt_pct < ADAPT_POS_MAX;
-        if !(within_limits && moves && far_from_stops && error.pct.abs() < ADAPT_ERROR_MAX) {
+        if !(steady && within_limits && moves && far_from_stops && error.pct.abs() < ADAPT_ERROR_MAX) {
             return;
         }
         let friction_v = profile.friction_at(setpoint.filt_pct);
@@ -181,13 +198,6 @@ impl PositionController {
         let gain = self.motor_gain + CYCLE_S / ADAPT_TIME_S * added_v * weight;
         self.motor_gain = limit(gain, MOTOR_GAIN_MIN, MOTOR_GAIN_MAX);
     }
-}
-
-/// U_h: наибольшая по ходу сумма H и F.
-fn holding_max_v(profile: &ThrottleProfile) -> f32 {
-    let step_pct = 100.0 / (TRAVEL_POINTS as f32 - 1.0);
-    let points = (0..TRAVEL_POINTS).map(|index| index as f32 * step_pct);
-    points.map(|position| profile.spring_at(position) + profile.friction_at(position)).fold(0.0, f32::max)
 }
 
 /// «знак» документа: −1, 0 или +1.
@@ -249,8 +259,9 @@ struct SetpointFilter {
     newest: usize,
     setpoint_filt_pct: f32,
     setpoint_rate_pct_s: f32,
-    delayed: DelayLine,
-    delayed_rate: DelayLine,
+    /// Последние r_f и v_r: из них берут r_d и v_d.
+    last_filt_pct: History<DELAY_SIZE>,
+    last_rates_pct_s: History<DELAY_SIZE>,
 }
 
 impl SetpointFilter {
@@ -261,24 +272,33 @@ impl SetpointFilter {
             newest: 0,
             setpoint_filt_pct: setpoint_pct,
             setpoint_rate_pct_s: 0.0,
-            delayed: DelayLine::filled(setpoint_pct),
-            delayed_rate: DelayLine::filled(0.0),
+            last_filt_pct: History::filled(setpoint_pct),
+            last_rates_pct_s: History::filled(0.0),
         }
     }
 
-    fn step(&mut self, setpoint_pct: f32, rate_limit_pct_s: f32, motor_delay_ms: f32) -> SmoothSetpoint {
-        let step_pct = rate_limit_pct_s * CYCLE_S;
-        self.setpoint_limited_pct += limit(setpoint_pct - self.setpoint_limited_pct, -step_pct, step_pct);
+    /// `rate_limit_pct_s` и `closing_limit_pct_s`: v_max и v_c, пределы скорости при открывании и при закрывании.
+    fn step(
+        &mut self,
+        setpoint_pct: f32,
+        rate_limit_pct_s: f32,
+        closing_limit_pct_s: f32,
+        motor_delay_ms: f32,
+    ) -> SmoothSetpoint {
+        let (lowest_step, highest_step) = (-closing_limit_pct_s * CYCLE_S, rate_limit_pct_s * CYCLE_S);
+        self.setpoint_limited_pct += limit(setpoint_pct - self.setpoint_limited_pct, lowest_step, highest_step);
         let filt_pct = self.average_three_times();
         let rate_pct_s = (filt_pct - self.setpoint_filt_pct) / CYCLE_S;
         let accel_pct_s2 = (rate_pct_s - self.setpoint_rate_pct_s) / CYCLE_S;
         (self.setpoint_filt_pct, self.setpoint_rate_pct_s) = (filt_pct, rate_pct_s);
+        self.last_filt_pct.push(filt_pct);
+        self.last_rates_pct_s.push(rate_pct_s);
         SmoothSetpoint {
             filt_pct,
             rate_pct_s,
             accel_pct_s2,
-            delayed_pct: self.delayed.step(filt_pct, motor_delay_ms),
-            delayed_rate_pct_s: self.delayed_rate.step(rate_pct_s, motor_delay_ms),
+            delayed_pct: delayed(&self.last_filt_pct, motor_delay_ms),
+            delayed_rate_pct_s: delayed(&self.last_rates_pct_s, motor_delay_ms),
         }
     }
 
@@ -299,26 +319,11 @@ impl SetpointFilter {
 /// Сколько значений помнит линия задержки: текущее и столько прошлых, чтобы хватило и на дробную часть наибольшей задержки.
 const DELAY_SIZE: usize = MOTOR_DELAY_MAX_MS as usize + 2;
 
-/// Последние значения одной величины, новое первым.
-#[derive(Clone, Copy, Debug)]
-struct DelayLine([f32; DELAY_SIZE]);
-
-impl DelayLine {
-    fn filled(value: f32) -> Self {
-        Self([value; DELAY_SIZE])
-    }
-
-    /// Запомнить значение и вернуть то, каким оно было `delay_ms` назад. Между соседними циклами берут прямую.
-    fn step(&mut self, value: f32, delay_ms: f32) -> f32 {
-        self.0.rotate_right(1);
-        if let Some(newest) = self.0.first_mut() {
-            *newest = value;
-        }
-        let whole = delay_ms as usize;
-        let rest = delay_ms - whole as f32;
-        let ago = |cycles: usize| self.0.get(cycles).copied().unwrap_or(value);
-        ago(whole) * (1.0 - rest) + ago(whole.saturating_add(1)) * rest
-    }
+/// Значение, каким оно было `delay_ms` назад. Между соседними циклами берут прямую.
+fn delayed(history: &History<DELAY_SIZE>, delay_ms: f32) -> f32 {
+    let whole = delay_ms as usize;
+    let rest = delay_ms - whole as f32;
+    history.ago(whole) * (1.0 - rest) + history.ago(whole.saturating_add(1)) * rest
 }
 
 // ---------------------------------------------------------------- шаг 3: состояние
@@ -773,6 +778,7 @@ impl ImpulseGain {
 mod tests {
     use super::*;
     use crate::safety::live_profile::LIVE_PROFILE;
+    use crate::safety::{COGGING_POINTS, TRAVEL_POINTS};
 
     /// Вход одного цикла: сеть 12 В, ток не мешает.
     fn at(setpoint_pct: f32, position_pct: f32, velocity_pct_s: f32) -> PositionControllerInputs {
@@ -781,6 +787,7 @@ mod tests {
             setpoint_pct,
             position_pct,
             velocity_pct_s,
+            spring_closing_speed_pct_s: Some(1000.0),
             supply_v: 12.0,
             motor_voltage_min_v,
             motor_voltage_max_v,
@@ -842,7 +849,7 @@ mod tests {
     /// Шаг 3. Каждый случай: место и скорость сглаженного задания по циклам и направление после последнего.
     #[test]
     fn travel_direction() {
-        let cases: [(&[(f32, f32)], f32); 11] = [
+        let cases: [(&[(f32, f32)], f32); 12] = [
             (&[(50.0, 40.0)], 0.0),
             (&[(50.0, 41.0)], 1.0),
             (&[(50.0, -41.0)], -1.0),
@@ -850,9 +857,10 @@ mod tests {
             (&[(50.35, 0.0)], 0.0),
             (&[(50.36, 0.0)], 1.0),
             (&[(49.64, 0.0)], -1.0),
-            // назад с самого дальнего места на 0,3 и на 0,4 %, затем быстро назад
-            (&[(50.0, 100.0), (51.0, 100.0), (50.7, -30.0)], 1.0),
-            (&[(50.0, 100.0), (51.0, 100.0), (50.6, -30.0)], -1.0),
+            // назад с самого дальнего места на 0,34 и на 0,36 %, затем быстро назад
+            (&[(50.0, 100.0), (51.0, 100.0), (50.66, -30.0)], 1.0),
+            (&[(50.0, 100.0), (51.0, 100.0), (50.64, -30.0)], -1.0),
+            (&[(50.0, 100.0), (50.09, 100.0), (49.73, -30.0)], -1.0),
             (&[(50.0, 100.0), (51.0, 100.0), (50.9, -41.0)], -1.0),
             // остановка: два медленных цикла подряд
             (&[(50.0, 100.0), (50.1, 3.9), (50.1, 5.0), (50.1, 3.9)], 1.0),
@@ -900,10 +908,27 @@ mod tests {
             let gain = friction.impulse_gain;
             assert!((gain.closing - expected).abs() < 1e-6, "{moved_pct}: {} {expected}", gain.closing);
             assert_eq!((gain.opening, friction.impulse.failures), (initial, failures));
-            friction.impulse_gain.closing = 0.0;
-            friction.measure_impulse();
-            assert!(friction.impulse_gain.closing >= initial * 0.1);
         }
+        let mut gain = ImpulseGain { closing: initial * 0.12, ..friction().impulse_gain };
+        gain.decay(-1.0);
+        assert!((gain.closing - initial * 0.1).abs() < 1e-9, "{}", gain.closing);
+    }
+
+    /// Наблюдение: задание медленно изменяется, поэтому среднее короче. При 2 %/с за 25 циклов оно уходит на допуск 0,05 %.
+    /// Не короче 16 циклов и не длиннее 64. Размах задания считают с первого цикла.
+    #[test]
+    fn observation_length() {
+        for (setpoint_rate_pct_s, average_length) in [(0.0, 64.0), (2.0, 25.0), (-2.0, 25.0), (100.0, 16.0)] {
+            let mut observation = Observation::new(50.0);
+            for _ in 0..100 {
+                observation.step(0.0, 50.0, 50.0, setpoint_rate_pct_s);
+            }
+            assert!((observation.average_length - average_length).abs() < 1e-3, "{}", observation.average_length);
+        }
+        let mut observation = Observation::new(50.0);
+        observation.step(0.0, 50.0, 50.0, 0.0);
+        observation.step(0.0, 50.0, 50.1, 0.0);
+        assert!((observation.setpoint_ripple_pct() - 0.1).abs() < 1e-4);
     }
 
     /// Длина импульса: корень из ошибки, делённой на g, от 1 до 14, половину округляют вверх. Время без импульса начинается заново.
@@ -960,7 +985,7 @@ mod tests {
             (12, 0, 0.0, 0.20),
             (0, 301, 0.0, 0.12),
             (12, 301, 0.0, 0.20),
-            (0, 0, 0.06, 0.08),
+            (0, 0, 0.052, 0.076),
         ] {
             let mut friction = friction();
             (friction.impulse.count, friction.impulse.idle_ms) = (count, idle_ms);
@@ -1021,11 +1046,89 @@ mod tests {
         }
     }
 
+    /// CTRL-20: начать заново значит забыть всё, кроме k_m и g. До этого регулятор следил за движущимся заданием.
+    #[test]
+    fn start_again_forgets_everything_else() {
+        let mut used = PositionController::new(&LIVE_PROFILE);
+        for ms in 0..2000 {
+            used.step(&LIVE_PROFILE, &at(0.1 * (ms % 700) as f32, 0.09 * (ms % 700) as f32, 90.0), ms == 0);
+        }
+        assert!(used.friction.last_state == State::Tracking && used.steady_ms > 0 && used.spring_comp_v > 0.0);
+        let mut fresh = PositionController::new(&LIVE_PROFILE);
+        (fresh.motor_gain, fresh.friction.impulse_gain) = (used.motor_gain, used.friction.impulse_gain);
+        for (position_pct, setpoint_pct) in [(40.0, 40.0), (100.7, 100.0), (-0.7, 0.0)] {
+            used.start_again(position_pct);
+            fresh.start_again(position_pct);
+            assert_eq!(format!("{used:?}"), format!("{fresh:?}"));
+            assert_eq!((used.spring_comp_v, used.steady_ms, used.filter.setpoint_limited_pct), (0.0, 0, setpoint_pct));
+            assert_eq!(used.friction.observation.position_error_avg_pct, 0.0);
+        }
+    }
+
+    /// «Подготовка»: число паспорта слишком большое или слишком малое, действует предел. Выбег не измерен: 3 мс.
+    #[test]
+    fn preparation_limits() {
+        let prepared = |change: fn(&mut ThrottleProfile)| {
+            let mut profile = LIVE_PROFILE;
+            change(&mut profile);
+            PositionController::new(&profile)
+        };
+        assert_eq!(prepared(|profile| profile.motor_delay_ms = 8.0).motor_delay_ms, 6.0);
+        assert_eq!(prepared(|profile| profile.motor_delay_ms = -1.0).motor_delay_ms, 0.0);
+        assert_eq!(prepared(|profile| profile.inertia *= 10.0).lookahead_ms, 24.0);
+        assert_eq!(prepared(|profile| profile.inertia /= 10.0).lookahead_ms, 8.0);
+        for (coast_ms, expected) in [(None, 5.0), (Some(5.0), 7.0), (Some(20.0), 10.0)] {
+            let controller = PositionController::new(&ThrottleProfile { coast_ms, motor_delay_ms: 2.0, ..LIVE_PROFILE });
+            assert_eq!(controller.friction.coasting_time_ms, expected, "{coast_ms:?}");
+        }
+    }
+
+    /// Шаг 4, усреднение: за цикл скорость приближается на 1/4, скорость задания на 1/32, ошибка при слежении на 1/8.
+    #[test]
+    fn averages() {
+        let mut friction = friction();
+        let setpoint =
+            SmoothSetpoint { filt_pct: 50.0, rate_pct_s: 0.0, accel_pct_s2: 0.0, delayed_pct: 50.0, delayed_rate_pct_s: 32.0 };
+        friction.average(State::Tracking, &setpoint, &PositionError { pct: 0.0, pred_pct: 8.0 }, &at(50.0, 50.0, 4.0));
+        let averages =
+            [friction.velocity_avg_pct_s, friction.setpoint_rate_avg_pct_s, friction.observation.position_error_avg_pct];
+        assert_eq!(averages, [1.0, 1.0, 1.0]);
+    }
+
+    /// Шаг 5 на упоре: пружину перестают уравновешивать не сразу, а по 0,05 В за цикл. Больше ничего мотор не делает.
+    #[test]
+    fn spring_is_released_slowly_at_the_stop() {
+        let mut controller = PositionController::new(&LIVE_PROFILE);
+        assert_eq!(controller.step(&LIVE_PROFILE, &at(0.0, 0.0, 0.0), true), 0.0);
+        controller.spring_comp_v = 0.12;
+        for expected in [0.07, 0.02, 0.0, 0.0] {
+            let request_v = controller.step(&LIVE_PROFILE, &at(0.0, 0.0, 0.0), false);
+            assert!((request_v - expected).abs() < 1e-6, "{request_v} {expected}");
+        }
+    }
+
+    /// Шаг 5: магниты перестают компенсировать, когда за время задержки заслонка проходит заметную часть периода. Эта скорость
+    /// не меньше 50 и не больше 400 %/с, в полтора раза быстрее остаётся половина.
+    #[test]
+    fn magnets_fade_with_speed() {
+        for (cogging_period_pct, velocity) in [(0.5, 75.0), (60.0, 600.0)] {
+            let profile = ThrottleProfile { cogging_period_pct, ..LIVE_PROFILE };
+            let comp_v = PositionController::new(&profile).cogging_comp_v(&profile, &at(50.0, 50.0, velocity));
+            let full_v = profile.cogging_at(50.0 + velocity * profile.motor_delay_ms * S_PER_MS);
+            assert!(full_v.abs() > 0.01 && (comp_v - 0.5 * full_v).abs() < 1e-6, "{comp_v} {full_v}");
+        }
+    }
+
+    #[test]
+    fn sign_of_zero_is_zero() {
+        assert_eq!([sign(5.0), sign(0.0), sign(-5.0)], [1.0, 0.0, -1.0]);
+    }
+
     /// CTRL-01: задание растёт 500 %/с. Заслонку сравнивают с заданием, каким оно было 16,5 мс и задержку мотора назад.
     #[test]
     fn smoothed_setpoint_delay() {
         let mut filter = SetpointFilter::standing_at(0.0);
-        let delayed = (1..=100).map(|ms| filter.step(0.5 * ms as f32, 1300.0, 2.4).delayed_pct).last().unwrap();
+        let delayed = (1..=100).map(|ms| filter.step(0.5 * ms as f32, 1300.0, 1300.0, 2.4).delayed_pct).last().unwrap();
         assert!(((50.0 - delayed) / 0.5 - 18.9).abs() < 0.01, "{delayed}");
     }
 
@@ -1047,6 +1150,69 @@ mod tests {
                 controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
             }
             assert_eq!((controller.motor_gain, controller.gain_at_limit()), (gain, true));
+            controller.motor_gain += 0.01 * sign(1.0 - gain);
+            assert!(!controller.gain_at_limit());
+        }
+    }
+
+    /// CTRL-27. Сеть 5,5 В: открывать заслонку быстрее 330 %/с мотор не может, а закрывать помогает пружина, 1000 %/с.
+    /// Скорость пружины неизвестна: пределы одинаковы. При 14 В мотор быстрее пружины, и пружина предел не уменьшает.
+    /// Предел всегда от 200 до 2000 %/с.
+    #[test]
+    fn low_supply_does_not_slow_the_closing() {
+        let mut controller = PositionController::new(&LIVE_PROFILE);
+        for (supply_v, spring, setpoint_pct, slowest, fastest) in [
+            (5.5, Some(1000.0), 100.0, 325.0, 335.0),
+            (5.5, Some(1000.0), 0.0, 999.0, 1001.0),
+            (5.5, None, 0.0, 325.0, 335.0),
+            (14.0, Some(1000.0), 0.0, 1550.0, 1600.0),
+            (2.0, None, 100.0, 199.0, 201.0),
+            (60.0, None, 100.0, 1999.0, 2001.0),
+        ] {
+            let inputs = PositionControllerInputs {
+                supply_v,
+                spring_closing_speed_pct_s: spring,
+                ..at(setpoint_pct, 100.0 - setpoint_pct, 0.0)
+            };
+            controller.start_again(100.0 - setpoint_pct);
+            let rates = (0..45).map(|_| controller.smooth_setpoint(&LIVE_PROFILE, &inputs).rate_pct_s.abs());
+            let rate = rates.fold(0.0, f32::max);
+            assert!((slowest..fastest).contains(&rate), "{setpoint_pct}: {rate}");
+        }
+    }
+
+    /// CTRL-26. Шаг 6 ждёт 20 циклов ровного движения. Разгон задания больше 0,5 В начинает счёт заново.
+    #[test]
+    fn motor_gain_waits_for_steady_motion() {
+        let mut controller = PositionController::new(&LIVE_PROFILE);
+        let mut adapted = |accel_v: f32| {
+            let setpoint = SmoothSetpoint {
+                filt_pct: 50.0,
+                rate_pct_s: 100.0,
+                accel_pct_s2: accel_v / LIVE_PROFILE.inertia,
+                delayed_pct: 50.0,
+                delayed_rate_pct_s: 100.0,
+            };
+            let (error, voltage) = (PositionError { pct: 1.0, pred_pct: 1.0 }, Voltage { motion_v: 2.0, request_v: 3.0 });
+            let before = controller.motor_gain;
+            controller.adapt_motor_gain(&LIVE_PROFILE, &setpoint, &error, 1.0, &voltage, &at(50.0, 50.0, 100.0));
+            controller.motor_gain != before
+        };
+        for accel_v in [0.6, -0.6] {
+            assert!(!adapted(accel_v));
+            let first = (1..50).find(|_| adapted(0.4));
+            assert_eq!(first, Some(20));
+        }
+    }
+
+    /// Магниты не измерены, и задержка мотора ноль: C_a = 0, а напряжение остаётся числом. Прежде здесь ноль делили на ноль.
+    #[test]
+    fn unknown_magnets_with_zero_delay() {
+        let profile = ThrottleProfile { cogging_period_pct: 0.0, motor_delay_ms: 0.0, ..LIVE_PROFILE };
+        let mut controller = PositionController::new(&profile);
+        for ms in 0..100 {
+            let request_v = controller.step(&profile, &at(60.0, 50.0, 10.0), ms == 0);
+            assert!(request_v.is_finite(), "{ms} мс: {request_v}");
         }
     }
 
@@ -1064,7 +1230,7 @@ mod tests {
         }
         let spoil: [fn(&mut ThrottleProfile); 8] = [
             |profile| profile.spring_v = [f32::NAN; TRAVEL_POINTS],
-            |profile| profile.cogging_v = [f32::NAN; crate::safety::COGGING_POINTS],
+            |profile| profile.cogging_v = [f32::NAN; COGGING_POINTS],
             |profile| profile.cogging_period_pct = f32::NAN,
             |profile| profile.inertia = f32::NAN,
             |profile| profile.back_emf = f32::NAN,

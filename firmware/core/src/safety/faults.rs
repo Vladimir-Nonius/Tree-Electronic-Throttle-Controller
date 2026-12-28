@@ -168,6 +168,8 @@ const fn mode_bit(mode: Mode) -> u8 {
         Mode::Normal => NORMAL,
         Mode::ForcedClosing => FORCED,
         Mode::OpenLoopClosing => OPEN_LOOP,
+        Mode::ThrottleCalibration => CAL_THROTTLE,
+        Mode::GripCalibration => CAL_GRIP,
     }
 }
 

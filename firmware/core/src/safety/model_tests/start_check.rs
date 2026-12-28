@@ -1,16 +1,19 @@
 //! Стартовая проверка: что она обязана найти и сколько ждать.
 use super::*;
 
-/// Код 56: мотор вместо закрытия открывает заслонку. Находим сразу, пока она прошла 2 %, а не после трёх попыток.
+/// Код 56: провода мотора перепутаны. Прижимая к упору, такой мотор тянет заслонку от него, но слабее пружины.
+/// Открыть её он не может: прижатие и три попытки по 100 мс, затем уровень 4. Сама заслонка ни разу не открылась.
 #[test]
-fn reversed_motor_is_found_while_pressing() {
+fn reversed_motor_never_opens_the_throttle() {
     let mut bike = Bike::parked();
-    bike.throttle = 10.0; // мост ещё отключён: прижимая к упору, перепутанный мотор тянет заслонку от него
+    bike.throttle = 10.0;
     bike.reversed = true;
     bike.key_on_and_wake();
-    bike.wait(10, |bike| bike.last.reaction_level == 4);
-    assert_eq!(bike.codes(), vec![56]);
-    assert!(bike.throttle < 20.0, "{}", bike.throttle);
+    let found = bike.wait(450, |bike| {
+        assert!(bike.throttle <= 10.0, "{}", bike.throttle);
+        bike.last.reaction_level == 4
+    });
+    assert_eq!((found, bike.codes()), (400, vec![56]));
 }
 
 /// STRT-13: три попытки по 100 мс после прижатия. Заслонка освободилась после второй: неисправности нет.
@@ -93,7 +96,7 @@ fn pressing_is_repeated_after_wait() {
     bike.inputs.bridge_status = BridgeStatus::Overheat;
     bike.tick();
     bike.wait(600, |bike| bike.last.bridge_command.is_on());
-    let pressed = bike.wait(200, |bike| bike.throttle > 0.0);
+    let pressed = bike.wait(200, |bike| bike.last.motor_voltage_request_v > 0.0);
     assert_eq!(pressed, 102);
 }
 

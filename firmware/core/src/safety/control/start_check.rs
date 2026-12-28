@@ -1,127 +1,9 @@
-//! Управление без регулятора: выбор режима и стартовая проверка.
+//! Стартовая проверка: пять этапов архитектуры (`docs/architecture.ru.md`, «Этапы стартовой проверки»).
 //!
-//! Мостом управление не распоряжается. Оно говорит, куда вести заслонку, или просит отключить мост.
-use super::faults::{Fault, MotionFault};
-use super::limits::*;
-use super::measurement::sensor_supply_ok;
-use super::retained::{Reader, Writer};
-use super::{
-    AxisReading, BridgeStatus, ControlOutput, Measured, Mode, Previous, ProfileStatus, Sensor, Setpoint, StartCheckResult,
-    StartKind, flow_mark,
-};
-
-/// Управление и его память.
-#[derive(Debug)]
-pub struct Control {
-    mode: Mode,
-    start_check: StartCheck,
-    /// Сколько уже длится закрытие без обратной связи. Обнуляет его только включение зажигания (CTRL-11).
-    open_loop_ms: u32,
-}
-
-impl Control {
-    /// События старта ещё не было: режим «отключено» (CTRL-15).
-    pub fn blank() -> Self {
-        Self { mode: Mode::Off, start_check: StartCheck::new(), open_loop_ms: 0 }
-    }
-
-    /// Один цикл управления. Действует ровно один режим (CTRL-08).
-    pub fn step(&mut self, cycle: u32, measured: &Measured, setpoint: &Setpoint, previous: &Previous) -> ControlOutput {
-        if measured.start_kind != StartKind::None {
-            self.start(measured);
-        }
-        if measured.sensors_ready {
-            self.mode = self.next_mode(measured, setpoint.setpoint_pct, previous);
-        }
-        let mode = if measured.sensors_ready { self.mode } else { Mode::Off }; // STRT-21
-        let action = self.act(mode, measured, setpoint.setpoint_pct, previous.bridge_off_ms);
-        ControlOutput {
-            mode,
-            target_pct: action.target_pct,
-            bridge_off_request: action.bridge_off_request,
-            start_check_result: self.start_check.result,
-            flow_mark_3: flow_mark(cycle, 3),
-        }
-    }
-
-    /// Событие старта: проверка после ключа, продолжение после сброса, а без паспорта «отключено» (CTRL-15, STRT-03).
-    fn start(&mut self, measured: &Measured) {
-        if measured.start_kind == StartKind::Ignition {
-            *self = Self::blank();
-        }
-        let profile_missing =
-            measured.throttle_profile_status == ProfileStatus::Missing || measured.grip_profile_status == ProfileStatus::Missing;
-        self.mode = match measured.start_kind {
-            _ if profile_missing => Mode::Off,
-            StartKind::Ignition => Mode::StartCheck,
-            StartKind::Reset => Mode::Normal,
-            StartKind::None => self.mode,
-        };
-    }
-
-    /// Режим этого цикла по таблице архитектуры (CTRL-08). Из «отключено» выводит только событие старта.
-    fn next_mode(&self, measured: &Measured, setpoint_pct: f32, previous: &Previous) -> Mode {
-        if self.mode == Mode::Off || !measured.ignition_on || previous.reaction_level >= 4 {
-            return Mode::Off;
-        }
-        if previous.reaction_level == 3 {
-            let finished = self.open_loop_ms >= OPEN_LOOP_CLOSING_TIME_MS;
-            return if finished { Mode::Off } else { Mode::OpenLoopClosing };
-        }
-        if self.mode == Mode::StartCheck && !self.start_check.finished() {
-            return Mode::StartCheck;
-        }
-        if self.must_force_closing(&measured.position, setpoint_pct, previous) { Mode::ForcedClosing } else { Mode::Normal }
-    }
-
-    /// Действует код 31, и заслонка открыта больше задания (CTRL-09).
-    /// Начинаем с допуска 5 %, заканчиваем у самого задания, иначе режимы сменялись бы каждый цикл.
-    fn must_force_closing(&self, throttle: &AxisReading, setpoint_pct: f32, previous: &Previous) -> bool {
-        let tolerance = if self.mode == Mode::ForcedClosing { STOP_TOLERANCE_PCT } else { OVERSHOOT_PCT };
-        let open_too_far = throttle.every_valid_sensor(|position| position > setpoint_pct + tolerance);
-        previous.fault_codes.has(Fault::Motion(MotionFault::OpenTooFar)) && open_too_far
-    }
-
-    /// Что делать в этом режиме (CTRL-09, CTRL-10, CTRL-12).
-    fn act(&mut self, mode: Mode, measured: &Measured, setpoint_pct: f32, bridge_off_ms: u32) -> Action {
-        match mode {
-            Mode::Off => Action::BRIDGE_OFF,
-            Mode::StartCheck => self.start_check.step(measured, bridge_off_ms),
-            Mode::Normal | Mode::ForcedClosing => Action::lead_to(setpoint_pct),
-            Mode::OpenLoopClosing => {
-                self.open_loop_ms = self.open_loop_ms.saturating_add(1);
-                Action::lead_to(0.0)
-            }
-        }
-    }
-
-    /// Сохранить прошедшее время закрытия без обратной связи (STRT-05).
-    pub fn save(&self, to: &mut Writer) {
-        to.u32(self.open_loop_ms);
-    }
-
-    /// Восстановить после сброса. Режим выберет событие старта.
-    pub fn load(from: &mut Reader) -> Option<Self> {
-        Some(Self { open_loop_ms: from.u32()?, ..Self::blank() })
-    }
-}
-
-/// Что управление просит у защиты.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Action {
-    target_pct: f32,
-    bridge_off_request: bool,
-}
-
-impl Action {
-    const BRIDGE_OFF: Self = Self { target_pct: 0.0, bridge_off_request: true };
-
-    const fn lead_to(target_pct: f32) -> Self {
-        Self { target_pct, bridge_off_request: false }
-    }
-}
-
-// ---------------------------------------------------------------- стартовая проверка
+//! Она решает, куда регулятор ведёт заслонку, и запоминает причину неудачи. Уровень реакции назначает защита.
+use crate::safety::limits::*;
+use crate::safety::measurement::sensor_supply_ok;
+use crate::safety::{AxisReading, BridgeStatus, Measured, Sensor, StartCheckResult};
 
 /// Этапы архитектуры по порядку (STRT-17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +23,7 @@ enum Stage {
 
 /// Стартовая проверка и её память.
 #[derive(Clone, Copy, Debug)]
-struct StartCheck {
+pub struct StartCheck {
     stage: Stage,
     /// Время этапа, мс.
     stage_ms: u32,
@@ -154,11 +36,11 @@ struct StartCheck {
     stage_start: AxisReading,
     /// Где заслонка стояла на упоре «закрыто» после этапа 1.
     closed_pct: f32,
-    result: StartCheckResult,
+    pub result: StartCheckResult,
 }
 
 impl StartCheck {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             stage: Stage::Press,
             stage_ms: 0,
@@ -171,26 +53,31 @@ impl StartCheck {
         }
     }
 
-    fn finished(&self) -> bool {
+    /// После сброса процессора проверку не повторяют (STRT-20).
+    pub fn already_finished() -> Self {
+        Self { stage: Stage::Finished, ..Self::new() }
+    }
+
+    pub fn finished(&self) -> bool {
         self.stage == Stage::Finished
     }
 
-    /// Один цикл проверки.
-    fn step(&mut self, measured: &Measured, bridge_off_ms: u32) -> Action {
+    /// Один цикл проверки. Ответ: куда вести заслонку, % хода. `None`: мост нужно отключить.
+    pub fn step(&mut self, measured: &Measured, bridge_off_ms: u32) -> Option<f32> {
         self.supply_dipped |= supply_dipped(measured);
         if self.must_wait(bridge_off_ms) {
             self.repeat_after_wait();
-            return Action::lead_to(0.0);
+            return Some(0.0);
         }
         if self.stage_ms == 0 {
             self.stage_start = measured.position;
         }
         self.stage_ms = self.stage_ms.saturating_add(1);
         self.total_ms = self.total_ms.saturating_add(1);
-        let action = self.action();
+        let lead_to_pct = self.where_to_lead();
         self.run_stage(measured);
         self.stop_when_too_long();
-        action
+        lead_to_pct
     }
 
     /// Мост нужен, но отключён: ждём и время не считаем (STRT-07, STRT-14). После просадки не ждём: двигателю нужен воздух.
@@ -212,11 +99,11 @@ impl StartCheck {
     }
 
     /// Куда вести заслонку на этом этапе (STRT-17).
-    fn action(&self) -> Action {
+    fn where_to_lead(&self) -> Option<f32> {
         match self.stage {
-            Stage::Press | Stage::Ready | Stage::Finished => Action::lead_to(0.0),
-            Stage::Try | Stage::Open => Action::lead_to(100.0),
-            Stage::SpringClose => Action::BRIDGE_OFF,
+            Stage::Press | Stage::Ready | Stage::Finished => Some(0.0),
+            Stage::Try | Stage::Open => Some(100.0),
+            Stage::SpringClose => None,
         }
     }
 
@@ -345,19 +232,133 @@ fn moved_every_sensor(now: &AxisReading, start: &AxisReading, condition: impl Fn
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::measured;
     use super::*;
+    use crate::safety::StartKind;
 
     fn at(position: f32) -> AxisReading {
         AxisReading { main_pct: Some(position), backup_pct: Some(position), ..AxisReading::default() }
     }
 
-    /// STRT-13, код 56: просили открыть, а заслонка закрывается больше чем на 2 %.
+    /// Код 56: просили закрыть, а заслонка открывается больше чем на 2 %. Находим сразу, не дожидаясь попыток.
     #[test]
-    fn closing_instead_of_opening_fails_the_motor() {
-        let mut check = StartCheck { stage: Stage::Try, stage_start: at(10.0), ..StartCheck::new() };
-        check.try_to_move(&at(8.1));
-        assert!(!check.result.motor_failed && check.stage == Stage::Try);
-        check.try_to_move(&at(7.9));
-        assert!(check.result.motor_failed && check.finished());
+    fn opening_instead_of_closing_fails_the_motor() {
+        for (position, failed) in [(11.9, false), (12.1, true)] {
+            let mut check = StartCheck { stage_start: at(10.0), stage_ms: 1, ..StartCheck::new() };
+            check.press(&measured(position, StartKind::None));
+            assert_eq!((check.result.motor_failed, check.finished()), (failed, failed), "{position}");
+        }
+    }
+
+    /// STRT-13, код 56: просили открыть, а заслонка закрывается больше чем на 2 %. Открылась больше чем на 2 %: следующий этап.
+    #[test]
+    fn a_try_ends_when_the_throttle_moves() {
+        for (position, stage, failed) in
+            [(7.9, Stage::Finished, true), (8.1, Stage::Try, false), (11.9, Stage::Try, false), (12.1, Stage::Open, false)]
+        {
+            let mut check = StartCheck { stage_start: at(10.0), ..at_stage(Stage::Try, 1) };
+            check.try_to_move(&at(position));
+            assert_eq!((check.stage, check.result.motor_failed), (stage, failed), "{position}");
+        }
+    }
+
+    fn at_stage(stage: Stage, stage_ms: u32) -> StartCheck {
+        StartCheck { stage, stage_ms, ..StartCheck::new() }
+    }
+
+    /// STRT-17: этапы 1 и 5 прижимают, 2 и 3 открывают, на четвёртом мост отключён.
+    #[test]
+    fn where_each_stage_leads() {
+        let stages = [Stage::Press, Stage::Try, Stage::Open, Stage::SpringClose, Stage::Ready];
+        let leads = stages.map(|stage| at_stage(stage, 1).where_to_lead());
+        assert_eq!(leads, [Some(0.0), Some(100.0), Some(100.0), None, Some(0.0)]);
+    }
+
+    /// STRT-10: на упоре каждый датчик показывает 0 ± 2 %. Неверен один: виноват он. Оба или единственный: сместились упоры.
+    #[test]
+    fn sensors_at_the_closed_stop() {
+        for (main_pct, backup_pct, faulty_sensor, stops_shifted) in [
+            (Some(1.9), Some(-1.9), None, false),
+            (Some(2.1), Some(0.0), Some(Sensor::Main), false),
+            (Some(0.0), Some(-2.1), Some(Sensor::Backup), false),
+            (Some(-2.1), Some(2.1), None, true),
+            (None, Some(2.1), None, true),
+            (Some(-2.1), None, None, true),
+            (None, None, None, false),
+        ] {
+            let mut check = StartCheck::new();
+            check.compare_with_profile(&AxisReading { main_pct, backup_pct, ..AxisReading::default() });
+            let found = (check.result.faulty_sensor, check.result.stops_shifted);
+            assert_eq!(found, (faulty_sensor, stops_shifted), "{main_pct:?} {backup_pct:?}");
+        }
+    }
+
+    /// STRT-08: прижали, а двигатель уже вращается: открывать нельзя ни на один цикл. Где заслонка стояла, помним: от этого
+    /// места отсчитывают «закрылась».
+    #[test]
+    fn what_follows_the_pressing() {
+        for (engine_rpm, stage) in [(0.0, Stage::Try), (1.0, Stage::Ready)] {
+            let mut check = StartCheck { stage_start: at(1.5), ..at_stage(Stage::Press, START_PRESS_MS) };
+            check.press(&Measured { engine_rpm, ..measured(1.5, StartKind::None) });
+            assert_eq!(check.stage, stage);
+            let closed = [3.4, 3.6].map(|position| check.is_closed(&measured(position, StartKind::None).position));
+            assert_eq!(closed, [true, false]);
+        }
+    }
+
+    /// STRT-15: полный ход это не меньше 98 % за 300 мс.
+    #[test]
+    fn full_travel_in_time() {
+        for (position, stage_ms, stage, incomplete) in [
+            (Some(98.1), 10, Stage::SpringClose, false),
+            (Some(97.9), 299, Stage::Open, false),
+            (Some(97.9), 300, Stage::SpringClose, true),
+            (None, 300, Stage::SpringClose, true),
+        ] {
+            let mut check = at_stage(Stage::Open, stage_ms);
+            check.open(&AxisReading { pct: position, ..AxisReading::default() });
+            assert_eq!((check.stage, check.result.travel_incomplete), (stage, incomplete), "{position:?} {stage_ms} мс");
+        }
+    }
+
+    /// STRT-18: образец 100 мс и ещё 30 %. Образца нет: ждём 300 мс и пружину не судим.
+    #[test]
+    fn spring_time_against_the_reference() {
+        for (spring_reference_ms, stage_ms, position, stage, slow) in [
+            (Some(100.0), 130, 50.0, Stage::SpringClose, false),
+            (Some(100.0), 131, 50.0, Stage::Ready, true),
+            (Some(100.0), 60, 1.0, Stage::Ready, false),
+            (None, 299, 50.0, Stage::SpringClose, false),
+            (None, 300, 50.0, Stage::Ready, false),
+        ] {
+            let mut check = at_stage(Stage::SpringClose, stage_ms);
+            check.spring_close(&Measured { spring_reference_ms, ..measured(position, StartKind::None) });
+            let found = (check.stage, check.result.spring_slow);
+            assert_eq!(found, (stage, slow), "{spring_reference_ms:?} {stage_ms} мс");
+        }
+    }
+
+    /// Этап 5 заканчивается, когда заслонка закрыта или прошло 100 мс. Положение неизвестно: это не «закрыта».
+    #[test]
+    fn when_the_check_is_over() {
+        for (position, stage_ms, finished) in
+            [(Some(1.0), 1, true), (Some(50.0), 99, false), (Some(50.0), 100, true), (None, 99, false)]
+        {
+            let mut check = at_stage(Stage::Ready, stage_ms);
+            check.get_ready(&AxisReading { pct: position, ..AxisReading::default() });
+            assert_eq!(check.finished(), finished, "{position:?} {stage_ms} мс");
+        }
+    }
+
+    /// STRT-07: вся проверка не дольше 1200 мс. Не успела: полный ход не проверен. После просадки сети это не неисправность.
+    #[test]
+    fn the_whole_check_has_a_deadline() {
+        for (total_ms, supply_dipped, finished, incomplete) in
+            [(1199, false, false, false), (1200, false, true, true), (1200, true, true, false)]
+        {
+            let mut check = StartCheck { total_ms, supply_dipped, ..at_stage(Stage::Open, 1) };
+            check.stop_when_too_long();
+            assert_eq!((check.finished(), check.result.travel_incomplete), (finished, incomplete), "{total_ms} мс");
+        }
     }
 }

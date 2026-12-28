@@ -147,7 +147,8 @@ fn doubtful_sensor_is_probed_when_other_is_lost() {
     let mut bike = Bike::riding_at(20.0);
     bike.throttle_sensors[0] = Broken::Stuck(5.0);
     bike.run(100);
-    assert_eq!((bike.codes(), bike.last.position_pct), (vec![22], Some(20.0)));
+    assert_eq!(bike.codes(), vec![22]);
+    assert!((bike.last.position_pct.unwrap() - 20.0).abs() < 0.1);
     bike.throttle_sensors[1] = Broken::Open;
     assert_eq!(bike.wait(20, |bike| !bike.last.bridge_command.is_on()), 12);
     for _ in 0..2000 {

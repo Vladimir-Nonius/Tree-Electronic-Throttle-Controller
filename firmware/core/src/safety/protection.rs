@@ -25,19 +25,19 @@ pub const BRIDGE_OFF_LONG_MS: u32 = BRIDGE_OFF_MAX_MS + 1;
 #[derive(Debug)]
 pub struct BridgeCommand {
     /// `None`: мост отключён.
-    target_pct: Option<f32>,
+    motor_voltage_v: Option<f32>,
     restart: bool,
 }
 
 impl BridgeCommand {
     /// Включён ли мост.
     pub fn is_on(&self) -> bool {
-        self.target_pct.is_some()
+        self.motor_voltage_v.is_some()
     }
 
-    /// Куда вести заслонку, если мост включён.
-    pub fn target_pct(&self) -> Option<f32> {
-        self.target_pct
+    /// Напряжение мотора, если мост включён.
+    pub fn motor_voltage_v(&self) -> Option<f32> {
+        self.motor_voltage_v
     }
 
     /// Мост отключил себя сам, его нужно включить снова (PROT-12, PROT-19).
@@ -50,7 +50,7 @@ impl BridgeCommand {
 #[derive(Clone, Copy, Debug)]
 pub struct ProtectionInputs<'a> {
     pub cycle: u32,
-    pub measured: &'a Measured,
+    pub measured: &'a Measured<'a>,
     pub setpoint: &'a Setpoint,
     pub control: &'a ControlOutput,
     pub reset_count: u32,
@@ -99,6 +99,9 @@ impl Protection {
         if inputs.measured.start_kind == StartKind::Ignition {
             *self = Self { old_bridge_status: true, ..Self::blank() }; // PROT-06, PROT-18
         }
+        if inputs.measured.accepted_calibration().is_some() {
+            self.start_again_for_calibration();
+        }
         let reported_status = inputs.measured.bridge_status;
         let bridge_status = if self.old_bridge_status { BridgeStatus::Ok } else { reported_status }; // PROT-19
         let measured = Measured { bridge_status, ..*inputs.measured };
@@ -120,6 +123,15 @@ impl Protection {
             rpm_limit_request: rpm_limit_request(reaction_level, inputs.control.mode),
             stop_probe_result: self.stop_probe_result(),
         }
+    }
+
+    /// Принят запрос калибровки: память заново, закреплённый уровень снят (PROT-06). Остаётся всё, что относится к самому
+    /// мосту: пауза перед повторным включением, время, пока он отключён, и прошлое ли у него состояние.
+    fn start_again_for_calibration(&mut self) {
+        let retry = BridgeRetry { shorts: 0, ..self.observer.retry };
+        let observer = Observer { retry, ..Observer::new() };
+        let (bridge_off_ms, old_bridge_status) = (self.bridge_off_ms, self.old_bridge_status);
+        *self = Self { observer, bridge_off_ms, old_bridge_status, ..Self::blank() };
     }
 
     /// Шаг 1. Проверить каждую строку таблицы, которая действует в этом режиме (PROT-02, PROT-04, PROT-15).
@@ -222,10 +234,10 @@ fn command_bridge(
     reaction_level: u8,
     bridge_inhibited: bool,
 ) -> BridgeCommand {
-    let target_pct = inputs.control.target_pct;
-    let allowed = reaction_level < 4 && !bridge_inhibited && target_pct.is_finite() && !inputs.control.bridge_off_request;
+    let motor_voltage_v = inputs.control.motor_voltage_v;
+    let allowed = reaction_level < 4 && !bridge_inhibited && motor_voltage_v.is_finite() && !inputs.control.bridge_off_request;
     let switched_itself_off = matches!(reported_status, BridgeStatus::Overheat | BridgeStatus::Short);
-    BridgeCommand { target_pct: allowed.then_some(target_pct), restart: allowed && switched_itself_off }
+    BridgeCommand { motor_voltage_v: allowed.then_some(motor_voltage_v), restart: allowed && switched_itself_off }
 }
 
 /// Просьба ограничить обороты: при уровне 4 сразу, при уровне 3 после закрытия заслонки (PROT-13, PROT-14).
@@ -299,7 +311,7 @@ impl Observer {
             Fault::Grip(fault) => grip_condition(fault, inputs.measured),
             Fault::Throttle(fault) => self.throttle_condition(fault, inputs),
             Fault::Motion(fault) => self.motion_condition(fault, inputs),
-            Fault::Bridge(fault) => self.bridge_condition(fault, inputs.measured),
+            Fault::Bridge(fault) => self.bridge_condition(fault, inputs),
             Fault::Start(fault) => start_condition(fault, inputs),
             Fault::Program(fault) => program_condition(fault, inputs),
             Fault::Link(fault) => link_condition(fault, inputs.measured),
@@ -320,7 +332,7 @@ impl Observer {
             MotionFault::BelowSetpoint => position.valid && position.pct.is_some_and(|pct| self.too_closed(pct, STUCK_PCT)),
             MotionFault::SmallOscillation => self.small_swings.too_many(position, inputs.cycle),
             MotionFault::LargeOscillation => self.large_swings.too_many(position, inputs.cycle),
-            MotionFault::GainAtLimit => false, // регулятора ещё нет
+            MotionFault::GainAtLimit => inputs.control.gain_at_limit,
         }
     }
 
@@ -340,13 +352,16 @@ impl Observer {
     }
 
     /// Мост и напряжение сети.
-    fn bridge_condition(&self, fault: BridgeFault, measured: &Measured) -> bool {
+    fn bridge_condition(&self, fault: BridgeFault, inputs: &ProtectionInputs) -> bool {
+        let measured = inputs.measured;
         match fault {
             BridgeFault::Overheat => self.retry.paused_after(BridgeStatus::Overheat),
             BridgeFault::Short => self.retry.paused_after(BridgeStatus::Short),
             BridgeFault::TooManyShorts => self.retry.shorts > BRIDGE_RETRY_MAX,
             BridgeFault::SupplyTooLow => measured.engine_stopped() && measured.supply_valid && measured.supply_v < SUPPLY_MIN_V,
-            BridgeFault::SupplyBelowRequest => false, // регулятора ещё нет
+            BridgeFault::SupplyBelowRequest => {
+                measured.supply_valid && inputs.control.motor_voltage_request_v.abs() > measured.supply_v
+            }
             BridgeFault::Undervoltage => measured.bridge_status == BridgeStatus::Undervoltage,
             BridgeFault::MotorOpen => measured.bridge_status == BridgeStatus::Open,
         }
@@ -402,7 +417,7 @@ fn program_condition(fault: ProgramFault, inputs: &ProtectionInputs) -> bool {
     match fault {
         ProgramFault::Reset => inputs.measured.start_kind == StartKind::Reset,
         ProgramFault::TooManyResets => inputs.reset_count > RESET_COUNT_LIMIT,
-        ProgramFault::VoltageNotNumber => !inputs.control.target_pct.is_finite(),
+        ProgramFault::VoltageNotNumber => !inputs.control.motor_voltage_v.is_finite(),
         ProgramFault::FlowMarkMissing => !all_marks_present(inputs),
         ProgramFault::CycleLate | ProgramFault::ProgramDamaged => false, // слой платы этого ещё не передаёт
     }
@@ -727,5 +742,20 @@ impl StopProbe {
             both_good_count: from.u32()?,
             failed: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PROT-06: принят запрос калибровки. Замыкания считают заново, а пауза и её причина остаются: мост о запросе не знает.
+    #[test]
+    fn calibration_restarts_the_count_of_shorts() {
+        let mut protection = Protection::blank();
+        protection.observer.retry = BridgeRetry { pause_left_ms: 70, cause: BridgeStatus::Short, shorts: 3 };
+        protection.start_again_for_calibration();
+        let retry = protection.observer.retry;
+        assert_eq!((retry.pause_left_ms, retry.cause, retry.shorts), (70, BridgeStatus::Short, 0));
     }
 }

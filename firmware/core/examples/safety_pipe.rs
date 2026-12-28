@@ -4,14 +4,17 @@
 //! |---|---|
 //! | `new -` или `new <hex>` | `ok` |
 //! | `retained` | сохранённое состояние, шестнадцатеричное |
-//! | `step` и 23 поля | `target_pct mode bridge_on setpoint_pct reaction_level rpm_limit_request codes position_pct` |
+//! | `step` и 23 поля | `motor_voltage_v mode bridge_on setpoint_pct reaction_level rpm_limit_request codes position_pct motor_voltage_request_v` |
+//!
+//! После 23 полей может стоять команда человека: `none`, `stop`, `calibrate_throttle`, `calibrate_grip`. Без неё `none`.
 //!
 //! Если команду нельзя разобрать, ответ начинается со слова `error`.
 use std::io::{BufRead, Write};
 use std::str::{FromStr, SplitWhitespace};
 
 use tetc_core::safety::{
-    BridgeStatus, Controller, GripProfile, Inputs, Mode, Outputs, ProfileStatus, SensorEnds, StartKind, ThrottleProfile,
+    BridgeStatus, Controller, GripProfile, HumanCommand, Inputs, Mode, Outputs, ProfileStatus, SensorEnds, StartKind,
+    ThrottleProfile,
 };
 
 #[path = "../tests/live_profile/mod.rs"]
@@ -48,7 +51,10 @@ fn run_command(controller: &mut Controller, line: &str) -> Result<String, String
         Some("retained") => Ok(controller.retained().iter().map(|byte| format!("{byte:02x}")).collect()),
         Some("step") => {
             let mut throttle_profile = LIVE_PROFILE;
-            let inputs = parse_inputs(&mut fields, &mut throttle_profile)?;
+            let mut inputs = parse_inputs(&mut fields, &mut throttle_profile)?;
+            if let Some(command) = fields.next() {
+                inputs.human_command = human_command(command)?;
+            }
             if fields.next().is_some() {
                 return Err("step: лишние поля".into());
             }
@@ -97,6 +103,7 @@ fn parse_inputs<'a>(fields: &mut SplitWhitespace, throttle_profile: &'a mut Thro
             "0" => false,
             other => return Err(format!("ignition_on: {other}")),
         },
+        human_command: HumanCommand::None,
         throttle_profile: {
             throttle_profile.sensor_1 = SensorEnds { closed_raw: raw(fields, "t_closed_1")?, open_raw: raw(fields, "t_open_1")? };
             throttle_profile.sensor_2 = SensorEnds { closed_raw: raw(fields, "t_closed_2")?, open_raw: raw(fields, "t_open_2")? };
@@ -109,6 +116,16 @@ fn parse_inputs<'a>(fields: &mut SplitWhitespace, throttle_profile: &'a mut Thro
         spring_reference_ms: Some(SPRING_REFERENCE_MS),
         reset_count: whole(fields, "reset_count")?,
     })
+}
+
+fn human_command(field: &str) -> Result<HumanCommand, String> {
+    match field {
+        "none" => Ok(HumanCommand::None),
+        "stop" => Ok(HumanCommand::Stop),
+        "calibrate_throttle" => Ok(HumanCommand::CalibrateThrottle),
+        "calibrate_grip" => Ok(HumanCommand::CalibrateGrip),
+        other => Err(format!("human_command: {other}")),
+    }
 }
 
 fn text<'a>(fields: &mut SplitWhitespace<'a>, name: &str) -> Result<&'a str, String> {
@@ -163,16 +180,19 @@ fn print_outputs(outputs: &Outputs) -> String {
         Mode::Normal => "normal",
         Mode::ForcedClosing => "forced_closing",
         Mode::OpenLoopClosing => "open_loop_closing",
+        Mode::ThrottleCalibration => "throttle_calibration",
+        Mode::GripCalibration => "grip_calibration",
     };
     let codes: Vec<String> = outputs.fault_codes.iter().map(|code| code.to_string()).collect();
     format!(
-        "{:.3} {mode} {} {:.3} {} {} {} {}",
-        outputs.bridge_command.target_pct().unwrap_or(0.0),
+        "{:.3} {mode} {} {:.3} {} {} {} {} {:.3}",
+        outputs.bridge_command.motor_voltage_v().unwrap_or(0.0),
         u8::from(outputs.bridge_command.is_on()),
         outputs.setpoint_pct,
         outputs.reaction_level,
         u8::from(outputs.rpm_limit_request),
         if codes.is_empty() { "-".into() } else { codes.join(",") },
         outputs.position_pct.map_or_else(|| "-".into(), |position| format!("{position:.3}")),
+        outputs.motor_voltage_request_v,
     )
 }

@@ -1,4 +1,4 @@
-//! Безопасность заслонки: измерение, формирование задания, управление без регулятора, защита (`docs/contract.ru.md`).
+//! Безопасность заслонки: измерение, формирование задания, управление, защита (`docs/contract.ru.md`).
 //!
 //! Раз в миллисекунду главный цикл [`Controller::step`] вызывает функции по порядку:
 //!
@@ -14,18 +14,15 @@
 //! | `faults` | таблица неисправностей и счётчик строки |
 //! | `measurement` | где заслонка и ручка и можно ли этому верить |
 //! | `setpoint` | на сколько открыть заслонку |
-//! | `modes` | режим и стартовая проверка |
-//! | `control` | управление по новой главе, пока только регулятор. К мосту ещё не подключён |
+//! | `control` | сколько вольт подать на мотор: режим, регулятор, стартовая проверка |
 //! | `protection` | неисправности, уровень реакции, мост |
 //! | `retained` | укладка сохранённого состояния в байты |
-//!
-//! Регулятор ещё не подключён. Вместо напряжения мотора управление передаёт положение, куда вести заслонку.
 //!
 //! Команду мосту создаёт только защита (PROT-09). Другой файл собрать её не может, это запрещает компилятор:
 //!
 //! ```compile_fail,E0451
 //! use tetc_core::safety::protection::BridgeCommand;
-//! let forged = BridgeCommand { target_pct: Some(50.0), restart: false };
+//! let forged = BridgeCommand { motor_voltage_v: Some(5.0), restart: false };
 //! ```
 #![cfg_attr(
     not(test),
@@ -43,7 +40,6 @@ pub mod control;
 pub mod faults;
 pub mod limits;
 pub mod measurement;
-pub mod modes;
 pub mod protection;
 pub mod retained;
 pub mod setpoint;
@@ -54,9 +50,9 @@ mod live_profile;
 #[cfg(test)]
 mod model_tests;
 
+use control::Control;
 use faults::FaultCodes;
 use measurement::Measurement;
-use modes::Control;
 use protection::{BridgeCommand, Protection, ProtectionInputs};
 use retained::{Reader, Writer, checksum};
 use setpoint::SetpointGenerator;
@@ -79,6 +75,15 @@ pub enum StartKind {
     None,
     Ignition,
     Reset,
+}
+
+/// Команда человека, действует один цикл. «Стоп» передаёт только слой платы стенда.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HumanCommand {
+    None,
+    Stop,
+    CalibrateThrottle,
+    CalibrateGrip,
 }
 
 /// Состояние паспорта в энергонезависимой памяти.
@@ -162,6 +167,7 @@ pub struct Inputs<'a> {
     pub add_request_pct: f32,
     pub start_kind: StartKind,
     pub ignition_on: bool,
+    pub human_command: HumanCommand,
     /// Ссылка: копировать больше сотни чисел каждую миллисекунду незачем.
     pub throttle_profile: &'a ThrottleProfile,
     pub grip_profile: Option<GripProfile>,
@@ -217,7 +223,7 @@ pub enum GripZeroStatus {
 
 /// Выход измерения.
 #[derive(Clone, Copy, Debug)]
-pub struct Measured {
+pub struct Measured<'a> {
     /// Заслонка.
     pub position: AxisReading,
     /// Ручка газа.
@@ -237,16 +243,33 @@ pub struct Measured {
     pub request_valid: bool,
     pub start_kind: StartKind,
     pub ignition_on: bool,
+    pub human_command: HumanCommand,
+    pub throttle_profile: &'a ThrottleProfile,
     pub throttle_profile_status: ProfileStatus,
     pub grip_profile_status: ProfileStatus,
     pub spring_reference_ms: Option<f32>,
     pub flow_mark_1: u32,
 }
 
-impl Measured {
+impl Measured<'_> {
     /// Двигатель точно неподвижен: обороты достоверны и равны нулю (STRT-08, код 44).
     pub fn engine_stopped(&self) -> bool {
         engine_stopped(self.engine_rpm, self.engine_rpm_valid)
+    }
+
+    /// Обороты достоверны и почти нулевые: калибровать можно (CAL-02, CAL-10).
+    pub fn calibration_allowed(&self) -> bool {
+        self.engine_rpm_valid && self.engine_rpm <= limits::CALIBRATION_MAX_RPM
+    }
+
+    /// Человек в этом цикле запросил калибровку, и запрос принят. Ответ: её режим. Управление и защита спрашивают одинаково.
+    pub fn accepted_calibration(&self) -> Option<Mode> {
+        let calibration = match self.human_command {
+            HumanCommand::CalibrateThrottle => Mode::ThrottleCalibration,
+            HumanCommand::CalibrateGrip => Mode::GripCalibration,
+            HumanCommand::None | HumanCommand::Stop => return None,
+        };
+        self.calibration_allowed().then_some(calibration)
     }
 }
 
@@ -262,7 +285,7 @@ pub struct Setpoint {
     pub flow_mark_2: u32,
 }
 
-/// Режим управления. Калибровок здесь ещё нет.
+/// Режим управления. Самих калибровок ещё нет: их режим сразу заканчивается.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
@@ -270,6 +293,8 @@ pub enum Mode {
     Normal,
     ForcedClosing,
     OpenLoopClosing,
+    ThrottleCalibration,
+    GripCalibration,
 }
 
 /// Один из двух датчиков оси.
@@ -309,10 +334,14 @@ pub struct StartCheckResult {
 #[derive(Clone, Copy, Debug)]
 pub struct ControlOutput {
     pub mode: Mode,
-    /// Куда вести заслонку, % хода. Стоит на месте `motor_voltage_v`, пока регулятора нет.
-    pub target_pct: f32,
+    /// Напряжение, которое требует режим, до ограничения.
+    pub motor_voltage_request_v: f32,
+    /// То же после ограничения. Не число означает ошибку вычислений (CTRL-22).
+    pub motor_voltage_v: f32,
     pub bridge_off_request: bool,
     pub start_check_result: StartCheckResult,
+    /// Поправка силы мотора дошла до своей границы.
+    pub gain_at_limit: bool,
     pub flow_mark_3: u32,
 }
 
@@ -350,6 +379,7 @@ pub fn flow_mark(cycle: u32, function: u32) -> u32 {
 #[derive(Debug)]
 pub struct Outputs {
     pub bridge_command: BridgeCommand,
+    pub motor_voltage_request_v: f32,
     pub mode: Mode,
     /// Положение заслонки, которому верит контроллер. `None`: достоверного положения ещё не было.
     pub position_pct: Option<f32>,
@@ -417,6 +447,7 @@ impl Controller {
         };
         Outputs {
             bridge_command: verdict.bridge_command,
+            motor_voltage_request_v: control.motor_voltage_request_v,
             mode: control.mode,
             position_pct: measured.position.pct,
             setpoint_pct: setpoint.setpoint_pct,

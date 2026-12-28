@@ -45,7 +45,7 @@ impl Measurement {
     }
 
     /// Один цикл измерения.
-    pub fn step(&mut self, cycle: u32, inputs: &Inputs, previous: &Previous) -> Measured {
+    pub fn step<'a>(&mut self, cycle: u32, inputs: &Inputs<'a>, previous: &Previous) -> Measured<'a> {
         if inputs.start_kind == StartKind::Ignition {
             *self = Self::new_ride();
         }
@@ -89,6 +89,8 @@ impl Measurement {
             request_valid: ecu_fresh && inputs.add_request_pct.is_finite(),
             start_kind: inputs.start_kind,
             ignition_on: self.confirm_ignition(inputs.ignition_on),
+            human_command: inputs.human_command,
+            throttle_profile: inputs.throttle_profile,
             throttle_profile_status: inputs.throttle_profile_status,
             grip_profile_status: inputs.grip_profile_status,
             spring_reference_ms: inputs.spring_reference_ms,
@@ -763,7 +765,7 @@ mod tests {
     use super::super::BridgeStatus;
     use super::*;
     use crate::safety::live_profile::LIVE_PROFILE;
-    use crate::safety::{GripProfile, ThrottleProfile};
+    use crate::safety::{GripProfile, HumanCommand, ThrottleProfile};
 
     const ENDS: SensorEnds = SensorEnds { closed_raw: 10_000, open_raw: 50_000 };
 
@@ -1011,6 +1013,7 @@ mod tests {
             add_request_pct: 0.0,
             start_kind: StartKind::Ignition,
             ignition_on: true,
+            human_command: HumanCommand::None,
             throttle_profile: &profile,
             grip_profile: Some(GripProfile { sensor_1: ENDS, sensor_2: ENDS, main_sensor: 1 }),
             throttle_profile_status: ProfileStatus::Ok,

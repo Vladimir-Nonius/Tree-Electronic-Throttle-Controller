@@ -26,6 +26,7 @@ bad = [f'{f}: {a}' for f in open(sys.argv[1]).read().split('\n') if f.endswith('
 sys.exit('\n'.join(bad) or 0)
 PY
 shag "реестр переменных сходится с кодом" python3 -I docs/variables_check.py
+shag "архитектура, требования и реестр совпадают" python3 -I docs/architecture_check.py
 shag "язык документов по словарю"         python3 -I docs/language_check.py
 shag "защита: имена, числа и таблица как в документах" python3 -I docs/names_check.py
 s() { git ls-files -co --exclude-standard -- '*.rs' | tr '\n' '\0' | xargs -0 cat | wc -l; }

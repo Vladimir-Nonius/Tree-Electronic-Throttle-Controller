@@ -47,11 +47,13 @@ struct Control {
     positions: Option<[f32; VELOCITY_WINDOW_MS as usize + 1]>,
     supply_v: f32,
     current_limit_a: f32,
+    /// Уточнять ли силу мотора. Регулятор уточняет её, только если напряжение внутри границ.
+    adapts: bool,
 }
 
 impl Control {
-    fn new(profile: ThrottleProfile, supply_v: f32, current_limit_a: f32) -> Self {
-        Self { controller: PositionController::new(&profile), profile, positions: None, supply_v, current_limit_a }
+    fn new(profile: ThrottleProfile, supply_v: f32, current_limit_a: f32, adapts: bool) -> Self {
+        Self { controller: PositionController::new(&profile), profile, positions: None, supply_v, current_limit_a, adapts }
     }
 
     /// Напряжение, которое получит мост.
@@ -63,15 +65,17 @@ impl Control {
         let velocity_pct_s = (position_pct - positions[VELOCITY_WINDOW_MS as usize]) / (VELOCITY_WINDOW_MS as f32 * 1e-3);
         let rotation_v = self.profile.back_emf * velocity_pct_s;
         let current_v = self.current_limit_a * self.profile.motor_resistance_ohm;
-        let (min, max) = ((rotation_v - current_v).max(-self.supply_v), (rotation_v + current_v).min(self.supply_v));
-        let (min, max) = if min > max { (-self.supply_v, self.supply_v) } else { (min, max) };
+        let min = (rotation_v - current_v).max(-self.supply_v).min(0.0);
+        let max = (rotation_v + current_v).min(self.supply_v).max(0.0);
+        let known_limits = if self.adapts { (min, max) } else { (f32::INFINITY, f32::NEG_INFINITY) };
         let inputs = PositionControllerInputs {
             setpoint_pct,
             position_pct,
             velocity_pct_s,
+            spring_closing_speed_pct_s: Some(100.0 / 0.11),
             supply_v: self.supply_v,
-            motor_voltage_min_v: min,
-            motor_voltage_max_v: max,
+            motor_voltage_min_v: known_limits.0,
+            motor_voltage_max_v: known_limits.1,
         };
         self.controller.step(&self.profile, &inputs, first_cycle).clamp(min, max)
     }
@@ -90,11 +94,17 @@ fn live_profile_is_the_recorded_one() {
 const RECORDINGS: [&str; 7] =
     ["2-moves.bin", "3-steps.bin", "4-steps.bin", "5-steps.bin", "6-steps.bin", "7-steps.bin", "8-hand.bin"];
 
+/// Прежние настройки, но сила мотора закреплена.
+fn without_adaptation(settings: NCfg) -> NCfg {
+    NCfg { m_lo: 1.0, m_hi: 1.0, ..settings }
+}
+
 /// Сколько циклов записи изменилось больше чем на 0,01 В и какова наибольшая разница.
-fn compare(name: &str, supply_share: f32, current_limit_a: f32) -> (usize, f32) {
+fn compare(name: &str, supply_share: f32, current_limit_a: f32, adapts: bool) -> (usize, f32) {
     let run = recording(name);
-    let mut old = Nazhim::new(run.pasport, run.nastroyki);
-    let mut new = Control::new(throttle_profile(&run.pasport), supply_share * run.bort, current_limit_a);
+    let settings = if adapts { run.nastroyki } else { without_adaptation(run.nastroyki) };
+    let mut old = Nazhim::new(run.pasport, settings);
+    let mut new = Control::new(throttle_profile(&run.pasport), supply_share * run.bort, current_limit_a, adapts);
     let (mut changed, mut largest) = (0, 0.0f32);
     for [setpoint, raw_1, raw_2] in run.takty {
         let Drive::Volts(old_v) = old.takt(setpoint, raw_1, raw_2, run.bort) else {
@@ -109,18 +119,17 @@ fn compare(name: &str, supply_share: f32, current_limit_a: f32) -> (usize, f32) 
     (changed, largest)
 }
 
-/// CTRL-19: числа таблицы «Отличия от прежней программы». С прежними границами отличаются только x_avg и время наблюдения,
-/// вместе 265 циклов, а записи, которых они не касаются, совпадают целиком. С новыми границами отличий 27 683.
+/// CTRL-19: числа таблицы «Отличия от прежней программы». Сила мотора закреплена, границы прежние: отличаются только x_avg и
+/// время наблюдения, а записи, которых они не касаются, совпадают целиком. Все отличия вместе: 47 759 циклов.
 #[test]
 fn recordings_differ_only_as_intended() {
-    let with_old_limits = RECORDINGS.map(|name| compare(name, 0.95, 6.0));
-    assert_eq!(with_old_limits.map(|(changed, _)| changed), [119, 0, 7, 0, 0, 1, 138]);
-    for (name, (changed, largest)) in RECORDINGS.iter().zip(with_old_limits) {
+    let same_limits = RECORDINGS.map(|name| compare(name, 0.95, 6.0, false));
+    assert_eq!(same_limits.map(|(changed, _)| changed), [119, 0, 7, 0, 0, 1, 137]);
+    for (name, (changed, largest)) in RECORDINGS.iter().zip(same_limits) {
         assert!(changed > 0 || largest < 0.000_01, "{name}: {largest} В");
     }
-    let with_new_limits = RECORDINGS.map(|name| compare(name, 1.0, CURRENT_LIMIT_A).0);
-    assert_eq!(with_new_limits, [119, 114, 56, 63, 3136, 3129, 21_066]);
-    assert_eq!(with_new_limits.iter().sum::<usize>(), 27_683);
+    let changed = RECORDINGS.map(|name| compare(name, 1.0, CURRENT_LIMIT_A, true).0);
+    assert_eq!(changed, [3506, 115, 65, 79, 8966, 6026, 29_002]);
 }
 
 /// Простые случайные числа: одинаковые при каждом запуске.
@@ -151,7 +160,7 @@ fn another_throttle(dice: &mut Dice) -> Passport {
 }
 
 /// CTRL-19: задание всё время движется или лежит на нуле, поэтому импульсов нет и совпасть обязан каждый цикл.
-/// Два миллиона циклов, разница до 0,01 В это округление: поправка k_m копит его часами.
+/// Два миллиона циклов, сила мотора закреплена. Разница это округление.
 #[test]
 fn moving_setpoint_gives_the_same_voltage() {
     let mut dice = Dice(20_261_227);
@@ -161,8 +170,8 @@ fn moving_setpoint_gives_the_same_voltage() {
     while cycles < 2_000_000 {
         let passport = another_throttle(&mut dice);
         let map = passport.map;
-        let mut old = Nazhim::new(passport, NCfg::default());
-        let mut new = Control::new(throttle_profile(&passport), 0.95 * supply_v, 6.0);
+        let mut old = Nazhim::new(passport, without_adaptation(NCfg::default()));
+        let mut new = Control::new(throttle_profile(&passport), 0.95 * supply_v, 6.0, false);
         let mut throttle = Grusha::new(setpoint);
         throttles += 1;
         // прежний регулятор отключает мост, когда заслонка долго не там. Тогда берём следующую заслонку
@@ -179,7 +188,7 @@ fn moving_setpoint_gives_the_same_voltage() {
             let step = speed * 1e-3;
             setpoint += (target - setpoint).clamp(-step, step);
             hold_ms -= u32::from(setpoint == target && hold_ms > 0);
-            if setpoint == 0.0 {
+            if setpoint == 0.0 && throttle.x < 5.0 {
                 throttle.x *= 0.8; // на упоре импульсов тоже нет, лишь бы заслонка до него дошла
             }
             let position = throttle.x + if target > 0.0 { offset + dice.between(-noise, noise) } else { 0.0 };
@@ -191,10 +200,10 @@ fn moving_setpoint_gives_the_same_voltage() {
             throttle.takt(old_v, &passport);
             cycles += 1;
         }
-        supply_v = dice.between(8.0, 15.0);
+        supply_v = dice.between(11.0, 15.0); // при меньшем напряжении новый регулятор закрывает быстрее
     }
     println!("заслонок {throttles}, наибольшая разница {largest} В");
-    assert!(throttles > 20 && largest < 0.01);
+    assert!(throttles > 20 && largest < 0.000_1);
 }
 
 /// CTRL-23: задание ползёт 0,5…3,9 % хода в секунду вверх и вниз, 10 с. Заслонка отстаёт не больше чем на 1 %.
@@ -203,7 +212,7 @@ fn slow_setpoint_is_followed() {
     let passport = grusha::pasport();
     for speed in [0.5, 1.0, 2.0, 3.0, 3.9] {
         for (start, direction) in [(5.0, 1.0), (30.0, 1.0), (55.0, 1.0), (45.0, -1.0), (70.0, -1.0), (95.0, -1.0)] {
-            let mut control = Control::new(throttle_profile(&passport), 13.2, CURRENT_LIMIT_A);
+            let mut control = Control::new(throttle_profile(&passport), 13.2, CURRENT_LIMIT_A, true);
             let mut throttle = Grusha::new(start);
             let mut largest = 0.0f32;
             for ms in 0..11_000 {
