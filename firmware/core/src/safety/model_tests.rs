@@ -1,6 +1,7 @@
 //! Модель заслонки и проверки договора целиком: контроллер ведёт модель, модель ломают.
 //!
 //! Качество управления здесь не оценивают. Модель проще настоящей заслонки, она нужна только для неисправностей.
+use super::live_profile::LIVE_PROFILE;
 use super::protection::Verdict;
 use super::*;
 
@@ -14,7 +15,8 @@ mod wake_up;
 
 const ENDS_1: SensorEnds = SensorEnds { closed_raw: 26_000, open_raw: 60_000 };
 const ENDS_2: SensorEnds = SensorEnds { closed_raw: 9_000, open_raw: 43_000 };
-const PROFILE: AxisProfile = AxisProfile { sensor_1: ENDS_1, sensor_2: ENDS_2, main_sensor: 1 };
+const PROFILE: ThrottleProfile = ThrottleProfile { sensor_1: ENDS_1, sensor_2: ENDS_2, ..LIVE_PROFILE };
+const GRIP_PROFILE: GripProfile = GripProfile { sensor_1: ENDS_1, sensor_2: ENDS_2, main_sensor: 1 };
 
 /// Что случилось с датчиком.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +56,7 @@ struct Bike {
     /// Регулятор сам открывает заслонку, пока мост включён.
     pulls_open: bool,
     bridge_was_on: bool,
-    inputs: Inputs,
+    inputs: Inputs<'static>,
     last: Outputs,
 }
 
@@ -76,8 +78,8 @@ impl Bike {
             add_request_pct: 0.0,
             start_kind: StartKind::None,
             ignition_on: false,
-            throttle_profile: PROFILE,
-            grip_profile: Some(PROFILE),
+            throttle_profile: &PROFILE,
+            grip_profile: Some(GRIP_PROFILE),
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
             spring_reference_ms: Some(110.0),

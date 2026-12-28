@@ -5,8 +5,8 @@ use super::faults::{Decay, FaultCounter};
 use super::limits::*;
 use super::retained::{Reader, Writer};
 use super::{
-    AxisProfile, AxisReading, GripZeroStatus, Inputs, Measured, Previous, ProfileStatus, Sensor, SensorEnds, StartKind,
-    StopProbeResult, engine_stopped, flow_mark,
+    AxisReading, GripZeroStatus, Inputs, Measured, Previous, ProfileStatus, Sensor, SensorEnds, StartKind, StopProbeResult,
+    engine_stopped, flow_mark,
 };
 
 /// Измерение и его память.
@@ -208,17 +208,17 @@ fn supply_correction(sensor_supply_v: f32, last: f32) -> f32 {
 
 /// Положения заслонки по двум датчикам (MEAS-01).
 fn throttle_positions(inputs: &Inputs, supplies: &SupplyCorrections) -> SensorPair {
-    let profile = &inputs.throttle_profile;
+    let profile = inputs.throttle_profile;
     let position_1 = position_pct(inputs.throttle_raw_1, supplies.throttle, &profile.sensor_1);
     let position_2 = position_pct(inputs.throttle_raw_2, supplies.throttle, &profile.sensor_2);
-    main_first(profile, position_1, position_2)
+    main_first(profile.main_sensor, position_1, position_2)
 }
 
 /// Питание двух датчиков ручки, В. Без паспорта порядок датчиков не важен: положений всё равно нет.
 fn grip_supplies(inputs: &Inputs) -> SensorPair {
     let (supply_1, supply_2) = (Some(inputs.grip_supply_1_v), Some(inputs.grip_supply_2_v));
     match &inputs.grip_profile {
-        Some(profile) => main_first(profile, supply_1, supply_2),
+        Some(profile) => main_first(profile.main_sensor, supply_1, supply_2),
         None => SensorPair { main: supply_1, backup: supply_2 },
     }
 }
@@ -230,7 +230,7 @@ fn grip_positions(inputs: &Inputs, supplies: &SupplyCorrections) -> SensorPair {
         Some(profile) if profile_usable => {
             let position_1 = position_pct(inputs.grip_raw_1, supplies.grip_1, &profile.sensor_1);
             let position_2 = position_pct(inputs.grip_raw_2, supplies.grip_2, &profile.sensor_2);
-            main_first(profile, position_1, position_2)
+            main_first(profile.main_sensor, position_1, position_2)
         }
         _ => SensorPair { main: None, backup: None },
     }
@@ -244,8 +244,8 @@ struct SensorPair {
 }
 
 /// Расставить датчики 1 и 2 по местам: основной и аварийный. Основной назначил паспорт (MEAS-05).
-fn main_first(profile: &AxisProfile, position_1: Option<f32>, position_2: Option<f32>) -> SensorPair {
-    if profile.main_sensor == 2 {
+fn main_first(main_sensor: u8, position_1: Option<f32>, position_2: Option<f32>) -> SensorPair {
+    if main_sensor == 2 {
         SensorPair { main: position_2, backup: position_1 }
     } else {
         SensorPair { main: position_1, backup: position_2 }
@@ -762,6 +762,8 @@ impl FullMoves {
 mod tests {
     use super::super::BridgeStatus;
     use super::*;
+    use crate::safety::live_profile::LIVE_PROFILE;
+    use crate::safety::{GripProfile, ThrottleProfile};
 
     const ENDS: SensorEnds = SensorEnds { closed_raw: 10_000, open_raw: 50_000 };
 
@@ -993,7 +995,7 @@ mod tests {
     /// Данные ЭБУ старше 500 мс и обороты, которые не являются числом, недостоверны. Напряжение сети 2,9 В тоже.
     #[test]
     fn ecu_and_supply_validity() {
-        let profile = AxisProfile { sensor_1: ENDS, sensor_2: ENDS, main_sensor: 1 };
+        let profile = ThrottleProfile { sensor_1: ENDS, sensor_2: ENDS, ..LIVE_PROFILE };
         let mut inputs = Inputs {
             throttle_raw_1: 10_000,
             throttle_raw_2: 10_000,
@@ -1009,8 +1011,8 @@ mod tests {
             add_request_pct: 0.0,
             start_kind: StartKind::Ignition,
             ignition_on: true,
-            throttle_profile: profile,
-            grip_profile: Some(profile),
+            throttle_profile: &profile,
+            grip_profile: Some(GripProfile { sensor_1: ENDS, sensor_2: ENDS, main_sensor: 1 }),
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
             spring_reference_ms: None,

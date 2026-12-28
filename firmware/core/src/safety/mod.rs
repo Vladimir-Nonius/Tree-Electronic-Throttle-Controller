@@ -15,10 +15,11 @@
 //! | `measurement` | где заслонка и ручка и можно ли этому верить |
 //! | `setpoint` | на сколько открыть заслонку |
 //! | `modes` | режим и стартовая проверка |
+//! | `control` | управление по новой главе, пока только регулятор. К мосту ещё не подключён |
 //! | `protection` | неисправности, уровень реакции, мост |
 //! | `retained` | укладка сохранённого состояния в байты |
 //!
-//! Регулятора здесь нет. Вместо напряжения мотора управление передаёт положение, куда вести заслонку.
+//! Регулятор ещё не подключён. Вместо напряжения мотора управление передаёт положение, куда вести заслонку.
 //!
 //! Команду мосту создаёт только защита (PROT-09). Другой файл собрать её не может, это запрещает компилятор:
 //!
@@ -38,6 +39,7 @@
     )
 )]
 
+pub mod control;
 pub mod faults;
 pub mod limits;
 pub mod measurement;
@@ -46,6 +48,9 @@ pub mod protection;
 pub mod retained;
 pub mod setpoint;
 
+#[cfg(test)]
+#[path = "../../tests/live_profile/mod.rs"]
+mod live_profile;
 #[cfg(test)]
 mod model_tests;
 
@@ -92,17 +97,56 @@ pub struct SensorEnds {
     pub open_raw: u16,
 }
 
-/// Паспорт оси: упоры двух датчиков и номер основного датчика, 1 или 2.
+/// Паспорт ручки газа.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AxisProfile {
+pub struct GripProfile {
     pub sensor_1: SensorEnds,
     pub sensor_2: SensorEnds,
+    /// Номер основного датчика, 1 или 2.
     pub main_sensor: u8,
+}
+
+/// Точек в таблицах пружины и трения: от 0 до 100 % хода через 2,5 %.
+pub const TRAVEL_POINTS: usize = 41;
+/// Точек в таблице магнитов мотора: на один период.
+pub const COGGING_POINTS: usize = 16;
+
+/// Физический паспорт заслонки: всё, что измерила калибровка. Рядом с именем стоит буква из главы «Регулятор».
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrottleProfile {
+    pub sensor_1: SensorEnds,
+    pub sensor_2: SensorEnds,
+    /// Номер основного датчика, 1 или 2.
+    pub main_sensor: u8,
+    /// x_0: положение покоя, % хода.
+    pub rest_pct: f32,
+    /// H: сколько вольт уравновешивает пружину.
+    pub spring_v: [f32; TRAVEL_POINTS],
+    /// F: сколько вольт преодолевает трение. Точка не больше нуля означает «не измерена».
+    pub friction_v: [f32; TRAVEL_POINTS],
+    /// F_0: среднее трение у положения покоя, В.
+    pub friction_avg_v: f32,
+    /// J: инерция, В·с²/%.
+    pub inertia: f32,
+    /// D: напряжение, которое мотор создаёт при вращении, В·с/%.
+    pub back_emf: f32,
+    /// B: вязкое трение, В·с/%.
+    pub viscosity: f32,
+    /// τ: от изменения напряжения до изменения момента.
+    pub motor_delay_ms: f32,
+    /// λ: период магнитов мотора, % хода. Ноль означает «не измерены».
+    pub cogging_period_pct: f32,
+    /// C: сколько вольт уравновешивает магниты.
+    pub cogging_v: [f32; COGGING_POINTS],
+    /// Сколько времени заслонка движется после снятия напряжения.
+    pub coast_ms: Option<f32>,
+    /// R: сопротивление цепи мотора, Ом.
+    pub motor_resistance_ohm: f32,
 }
 
 /// Всё, что слой платы передаёт за один цикл. Имена как в реестре.
 #[derive(Clone, Copy, Debug)]
-pub struct Inputs {
+pub struct Inputs<'a> {
     pub throttle_raw_1: u16,
     pub throttle_raw_2: u16,
     pub grip_raw_1: u16,
@@ -118,8 +162,9 @@ pub struct Inputs {
     pub add_request_pct: f32,
     pub start_kind: StartKind,
     pub ignition_on: bool,
-    pub throttle_profile: AxisProfile,
-    pub grip_profile: Option<AxisProfile>,
+    /// Ссылка: копировать больше сотни чисел каждую миллисекунду незачем.
+    pub throttle_profile: &'a ThrottleProfile,
+    pub grip_profile: Option<GripProfile>,
     pub throttle_profile_status: ProfileStatus,
     pub grip_profile_status: ProfileStatus,
     /// Образец износа: за сколько пружина закрывала новую заслонку, мс. Нет образца, нет и проверки.

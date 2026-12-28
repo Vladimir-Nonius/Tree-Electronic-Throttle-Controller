@@ -182,6 +182,27 @@ fn pasport(w: &[u32]) -> Result<Passport, String> {
     Ok(Passport::iz_slov(w.try_into().unwrap()))
 }
 
+fn nastroyki(z: &Zapis) -> Result<NCfg, String> {
+    Ok(match z.versiya {
+        2 => NCfg { eta: f32::from_bits(z.p[2 + SLOV + 2]), ..NCfg::default() },
+        _ => NCfg::iz_slov(z.p.get(2 + SLOV..P_SLOV).ok_or("короткий кадр P")?.try_into().unwrap()),
+    })
+}
+
+/// Прогон глазами регулятора: из чего собран, борт и такт за тактом куда просили, % хода, и коды датчиков заслонки 1 и 2.
+pub struct Vhody {
+    pub pasport: Passport,
+    pub nastroyki: NCfg,
+    pub bort: f32,
+    pub takty: Vec<[f32; 3]>,
+}
+
+pub fn vhody(f: &Path) -> Result<Vhody, String> {
+    let z = chitat(f)?;
+    let takty = z.r.iter().map(|r| [f32::from_bits(r.cel), r.z.tps1.into(), r.z.tps2.into()]).collect();
+    Ok(Vhody { pasport: pasport(&z.p)?, nastroyki: nastroyki(&z)?, bort: f32::from_bits(z.p[1]), takty })
+}
+
 /// Прогон по записи: рука, ступеньки, ходы, а в новых записях и медленная калибровка.
 pub fn progon(f: &Path, vhod: Vhod, podmena: fn(&mut NCfg)) -> Result<Itog, String> {
     let z = chitat(f)?;
@@ -190,10 +211,7 @@ pub fn progon(f: &Path, vhod: Vhod, podmena: fn(&mut NCfg)) -> Result<Itog, Stri
     }
     let pp = pasport(&z.p)?;
     let vb = f32::from_bits(z.p[1]);
-    let mut nc = match z.versiya {
-        2 => NCfg { eta: f32::from_bits(z.p[2 + SLOV + 2]), ..NCfg::default() },
-        _ => NCfg::iz_slov(z.p.get(2 + SLOV..P_SLOV).ok_or("короткий кадр P")?.try_into().unwrap()),
-    };
+    let mut nc = nastroyki(&z)?;
     podmena(&mut nc);
     let cel = |k: usize| f32::from_bits(z.r.get(k).map_or(0, |r| r.cel));
     let (chto, mut v) = match z.rezhim {

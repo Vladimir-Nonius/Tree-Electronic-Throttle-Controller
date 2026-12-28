@@ -10,7 +10,13 @@
 use std::io::{BufRead, Write};
 use std::str::{FromStr, SplitWhitespace};
 
-use tetc_core::safety::{AxisProfile, BridgeStatus, Controller, Inputs, Mode, Outputs, ProfileStatus, SensorEnds, StartKind};
+use tetc_core::safety::{
+    BridgeStatus, Controller, GripProfile, Inputs, Mode, Outputs, ProfileStatus, SensorEnds, StartKind, ThrottleProfile,
+};
+
+#[path = "../tests/live_profile/mod.rs"]
+mod live_profile;
+use live_profile::LIVE_PROFILE;
 
 /// Образец износа стенда: без моста пружина закрывает заслонку за 110 мс, измерено 24.12.2026.
 const SPRING_REFERENCE_MS: f32 = 110.0;
@@ -41,7 +47,8 @@ fn run_command(controller: &mut Controller, line: &str) -> Result<String, String
         }
         Some("retained") => Ok(controller.retained().iter().map(|byte| format!("{byte:02x}")).collect()),
         Some("step") => {
-            let inputs = parse_inputs(&mut fields)?;
+            let mut throttle_profile = LIVE_PROFILE;
+            let inputs = parse_inputs(&mut fields, &mut throttle_profile)?;
             if fields.next().is_some() {
                 return Err("step: лишние поля".into());
             }
@@ -57,7 +64,8 @@ fn from_hex(hex: &str) -> Result<Vec<u8>, String> {
     Ok(digits.chunks(2).map(|pair| pair.iter().fold(0, |byte, digit| byte * 16 + digit) as u8).collect())
 }
 
-fn parse_inputs(fields: &mut SplitWhitespace) -> Result<Inputs, String> {
+/// Во входе только упоры датчиков заслонки, остальной физический паспорт из живой сессии.
+fn parse_inputs<'a>(fields: &mut SplitWhitespace, throttle_profile: &'a mut ThrottleProfile) -> Result<Inputs<'a>, String> {
     Ok(Inputs {
         throttle_raw_1: raw(fields, "throttle_raw_1")?,
         throttle_raw_2: raw(fields, "throttle_raw_2")?,
@@ -89,10 +97,11 @@ fn parse_inputs(fields: &mut SplitWhitespace) -> Result<Inputs, String> {
             "0" => false,
             other => return Err(format!("ignition_on: {other}")),
         },
-        throttle_profile: AxisProfile {
-            sensor_1: SensorEnds { closed_raw: raw(fields, "t_closed_1")?, open_raw: raw(fields, "t_open_1")? },
-            sensor_2: SensorEnds { closed_raw: raw(fields, "t_closed_2")?, open_raw: raw(fields, "t_open_2")? },
-            main_sensor: number(fields, "t_main")?,
+        throttle_profile: {
+            throttle_profile.sensor_1 = SensorEnds { closed_raw: raw(fields, "t_closed_1")?, open_raw: raw(fields, "t_open_1")? };
+            throttle_profile.sensor_2 = SensorEnds { closed_raw: raw(fields, "t_closed_2")?, open_raw: raw(fields, "t_open_2")? };
+            throttle_profile.main_sensor = number(fields, "t_main")?;
+            throttle_profile
         },
         grip_profile: grip_profile(text(fields, "g_profile")?)?,
         throttle_profile_status: profile_status(text(fields, "throttle_profile_status")?)?,
@@ -122,13 +131,13 @@ fn raw(fields: &mut SplitWhitespace, name: &str) -> Result<u16, String> {
 }
 
 /// Пять чисел через запятую: закрыто 1, открыто 1, закрыто 2, открыто 2, номер основного датчика.
-fn grip_profile(field: &str) -> Result<Option<AxisProfile>, String> {
+fn grip_profile(field: &str) -> Result<Option<GripProfile>, String> {
     if field == "-" {
         return Ok(None);
     }
     let numbers: Result<Vec<u16>, _> = field.split(',').map(str::parse).collect();
     match numbers.map_err(|_| format!("g_profile: {field}"))?[..] {
-        [closed_1, open_1, closed_2, open_2, main] => Ok(Some(AxisProfile {
+        [closed_1, open_1, closed_2, open_2, main] => Ok(Some(GripProfile {
             sensor_1: SensorEnds { closed_raw: closed_1, open_raw: open_1 },
             sensor_2: SensorEnds { closed_raw: closed_2, open_raw: open_2 },
             main_sensor: if main == 2 { 2 } else { 1 },
