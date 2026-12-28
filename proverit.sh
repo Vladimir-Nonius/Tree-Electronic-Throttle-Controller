@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Перед каждым коммитом. Всё из PRAVILA.md, что может проверить машина: ~15 секунд. Код 0: можно коммитить.
 cd "$(dirname "$0")" || exit 1
+unset CARGO_TARGET_DIR  # с общей папкой сборки проверилась бы чужая копия программы
 L=$(mktemp -d); beda=0
 shag() { local imya=$1; shift; if "$@" > "$L/log" 2>&1; then echo "да   $imya"; else echo "НЕТ  $imya"; tail -15 "$L/log"; beda=1; fi; }
 v() { local d=$1; shift; (cd "$d" && "$@"); }
