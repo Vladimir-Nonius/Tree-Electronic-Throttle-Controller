@@ -76,6 +76,7 @@ impl Kind {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Head {
     pub(super) kind: Kind,
+    pub(super) number: u32,
     pub(super) inverted: bool,
 }
 
@@ -83,9 +84,10 @@ impl Head {
     /// Начинается ли с этого куска копия, обычная или инвертированная.
     pub(super) fn recognise(piece: Piece) -> Option<Self> {
         [false, true].into_iter().find_map(|inverted| {
-            let [sign, kind_number, _, pieces, ..] = turned(piece, inverted);
+            let [sign, kind_number, _, pieces, number @ ..] = turned(piece, inverted);
             let kind = Kind::ALL.into_iter().find(|kind| *kind as u8 == kind_number)?;
-            (sign == SIGN && usize::from(pieces) == kind.copy_pieces()).then_some(Self { kind, inverted })
+            let number = u32::from_le_bytes(number);
+            (sign == SIGN && usize::from(pieces) == kind.copy_pieces()).then_some(Self { kind, number, inverted })
         })
     }
 }

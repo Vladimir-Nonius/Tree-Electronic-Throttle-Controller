@@ -39,8 +39,10 @@ pub const BLANK: Piece = [0xFF; PIECE_BYTES];
 /// Кусков в одной области.
 pub const AREA_PIECES: usize = STORAGE_AREA_BYTES / PIECE_BYTES;
 
+/// Последнее место в области. Его занимает только оглавление, которое при запуске приходится записать заново (STOR-16).
+const SPARE_ROOM: usize = 2 * Kind::Contents.pieces();
 /// Место для паспортов одной поездки: физический и исходный паспорт, паспорт ручки и три оглавления.
-const PROFILES_ROOM: usize = 2 * Kind::Throttle.pieces() + Kind::Grip.pieces() + 3 * Kind::Contents.pieces();
+const PROFILES_ROOM: usize = 2 * Kind::Throttle.pieces() + Kind::Grip.pieces() + 3 * Kind::Contents.pieces() + SPARE_ROOM;
 /// Место для всей поездки: паспорта и каждая неисправность таблицы.
 const RIDE_ROOM: usize = PROFILES_ROOM + FAULT_COUNT * Kind::Fault.pieces();
 
@@ -94,11 +96,27 @@ enum Item {
     },
 }
 
+impl Item {
+    fn pieces(self) -> usize {
+        match self {
+            Self::Contents => Kind::Contents,
+            Self::Throttle => Kind::Throttle,
+            Self::Grip => Kind::Grip,
+            Self::Baseline => Kind::Baseline,
+            Self::Fault { .. } => Kind::Fault,
+        }
+        .pieces()
+    }
+}
+
 /// Хранение и его память.
 #[derive(Clone, Debug)]
 pub struct Storage {
     /// Что лежит в действующей области.
     contained: Contained,
+    /// Наибольший номер оглавления, который виден во второй области, даже недописанного. Оглавление действующей области
+    /// обязано быть новее: недописанное может прочитаться завтра, и вторая область показалась бы действующей (STOR-16).
+    rival_contents: u32,
     throttle: InUse<ThrottleProfile>,
     grip: InUse<Option<GripProfile>>,
     /// Калибровка передала новый паспорт, он ещё не записан.
@@ -119,18 +137,24 @@ impl Storage {
     /// Прочитать память. Действует та область, в которой оглавление новее (STOR-15). Оглавления нет нигде: память чистая
     /// или чужая, паспортов в ней нет.
     pub fn read(memory: &impl Memory) -> Self {
-        let [first, second] = [Area::First, Area::Second].map(|area| Contained::newest_contents(memory, area));
-        let likely = if second > first { Area::Second } else { Area::First };
+        let [first, second] = [Area::First, Area::Second].map(|area| Contained::contents_numbers(memory, area));
+        let likely = if second.whole > first.whole { Area::Second } else { Area::First };
         let mut contained = Contained::read(memory, likely);
         // Недописанное оглавление могло прочитаться при выборе и не прочитаться вместе с данными. Тогда действует вторая
         // область. Без этой строки память показалась бы чистой, и исправную область стёрли бы.
-        if contained.contents_number() < first.min(second) {
+        if contained.contents_number() < first.whole.min(second.whole) {
             contained = Contained::read(memory, likely.other());
         }
         if contained.contents.is_none() {
             contained.forget_records();
         }
+        let rival = match contained.area {
+            Area::First => second.visible,
+            Area::Second => first.visible,
+        };
+        contained.notice_number(rival);
         Self {
+            rival_contents: if rival <= contained.last_number() { rival } else { 0 },
             throttle: throttle_in_use(&contained),
             grip: grip_in_use(&contained),
             new_throttle: None,
@@ -184,15 +208,15 @@ impl Storage {
 
     /// Навести порядок: только до начала цикла управления и только если это не сброс в пути (STOR-06).
     pub fn put_in_order(&mut self, memory: &mut impl Memory) {
-        // Одной копии оглавления верить рано: её последний кусок мог не дописаться и завтра прочитаться иначе (STOR-16).
-        // Места для неё может не остаться. Тогда верим: иначе контроллер не сохранил бы больше ничего.
-        if self.contained.contents.is_some_and(|contents| !contents.whole()) {
+        // Прежде чем стирать, нужно надёжное оглавление, которое новее всего, что есть во второй области (STOR-16). Места для
+        // него может не остаться. Тогда верим тому, что есть: иначе контроллер не сохранил бы больше ничего.
+        if self.contained.contents.is_some() && self.missing() == Some(Item::Contents) {
             self.write_now(memory, Item::Contents);
         }
         if self.contained.contents.is_none() || self.contained.free() < self.room_for_missing().saturating_add(RIDE_ROOM) {
             self.move_to_other_area(memory);
         }
-        while let Some(item) = self.missing() {
+        while let Some(item) = self.missing().filter(|item| self.has_room(*item)) {
             if !self.write_now(memory, item) {
                 break;
             }
@@ -205,8 +229,12 @@ impl Storage {
         memory.erase(area);
         let mut moved = Contained::blank(area, self.contained.last_number());
         if self.copy_everything(memory, &mut moved) {
-            self.contained = moved;
+            (self.contained, self.rival_contents) = (moved, 0);
+            return;
         }
+        // последней могла не поместиться вторая копия оглавления, а первая там осталась целой
+        self.rival_contents = moved.last_number().saturating_add(1);
+        self.contained.notice_number(self.rival_contents);
     }
 
     fn copy_everything(&self, memory: &mut impl Memory, to: &mut Contained) -> bool {
@@ -317,12 +345,22 @@ impl Storage {
 
     fn next(&self, records: &FaultRecords, ignition_on: bool) -> Option<(Item, Writing)> {
         let item = self.missing().or_else(|| self.unsaved_fault(records, ignition_on))?;
+        if !self.has_room(item) {
+            return None;
+        }
         Some((item, self.begin(item, Some(records))?))
+    }
+
+    /// Поместится ли запись, не занимая последнего места.
+    fn has_room(&self, item: Item) -> bool {
+        self.contained.free() >= item.pieces().saturating_add(SPARE_ROOM)
     }
 
     /// Чего не хватает кроме записей о неисправностях. Таблица главы «Хранение», строки 1–4: действует первая.
     fn missing(&self) -> Option<Item> {
-        let outdated = |contents: &Stored<Contents>| !contents.whole() || contents.value != self.contents_for(&self.contained);
+        let outdated = |contents: &Stored<Contents>| {
+            !contents.whole() || contents.number <= self.rival_contents || contents.value != self.contents_for(&self.contained)
+        };
         if self.contained.contents.as_ref().is_none_or(outdated) {
             Some(Item::Contents)
         } else if self.new_throttle.is_some() || self.usable_throttle().is_some_and(|profile| !profile.whole()) {

@@ -189,9 +189,17 @@ impl Memory for Chip {
         let area = index(area);
         let Some(cut) = self.operation() else { return };
         self.erases += 1;
-        self.shaky.retain(|place, _| place.0 != area);
-        for piece in &mut self.pieces[area] {
-            *piece = match if cut { self.dice.next(3) } else { 0 } {
+        if !cut {
+            self.pieces[area].fill(BLANK);
+            self.shaky.retain(|place, _| place.0 != area);
+            return;
+        }
+        // питание пропало: память стирают страницами по порядку, а внутри последней страницы куски стёрты вразнобой
+        let page = self.dice.next(17) as usize * 256;
+        self.shaky.retain(|(shaky_area, piece), _| *shaky_area != area || *piece >= page + 256);
+        for (index, piece) in self.pieces[area].iter_mut().enumerate() {
+            *piece = match if index < page { 0 } else { self.dice.next(3) } {
+                _ if index >= page + 256 => *piece,
                 0 => BLANK,
                 1 => self.dice.half_written(*piece),
                 _ => *piece,
@@ -362,7 +370,7 @@ fn data_survives_unchanged() {
     let record = (9, fault(9, 31, 700));
     check(Kind::Fault, record, |to, (ignition, record)| layout::write_fault(to, *ignition, record), layout::read_fault);
     let sizes = [Kind::Throttle, Kind::Grip, Kind::Contents, Kind::Fault].map(|kind| kind.pieces() * PIECE_BYTES);
-    assert_eq!((sizes, RIDE_ROOM * PIECE_BYTES, PROFILES_ROOM * PIECE_BYTES), ([576, 48, 48, 96], 5568, 1344));
+    assert_eq!((sizes, RIDE_ROOM * PIECE_BYTES, PROFILES_ROOM * PIECE_BYTES), ([576, 48, 48, 96], 5664, 1440));
 }
 
 /// Байты паспорта номер 1. Изменились: у паспорта другой состав, `PROFILE_VERSION` нужно увеличить, а здесь записать
@@ -505,8 +513,9 @@ fn log_keeps_the_newest_records() {
 fn faults_leave_room_for_profiles() {
     let mut chip = calibrated_chip();
     let mut unit = Unit::power_on(&mut chip);
-    let mut rides = 0;
-    while unit.storage.contained.free() >= PROFILES_ROOM + Kind::Fault.pieces() {
+    let (mut rides, mut without_room) = (0, 0);
+    while without_room < 3 {
+        without_room += u32::from(unit.storage.contained.free() < PROFILES_ROOM + Kind::Fault.pieces());
         unit.storage.begin_ride();
         unit.records = FaultRecords::new();
         for row in &faults::FAULT_TABLE {
@@ -515,7 +524,6 @@ fn faults_leave_room_for_profiles() {
         unit.save(&mut chip);
         rides += 1;
     }
-    unit.records.restore(fault(rides, 31, 2));
     assert!(unit.saved(), "записи, для которой нет места, не ждут");
     unit.outputs.new_throttle_profile = Some(throttle(2));
     unit.save(&mut chip);
@@ -726,6 +734,104 @@ fn torn_update_does_not_hide_the_saved_fault() {
     assert_eq!(seen, HashSet::from([1, 7]));
 }
 
+/// Перенос оборван на последнем куске первой копии оглавления. Ответ: место куска и каким он был бы целым. Сейчас кусок не
+/// читается.
+fn unfinished_move(chip: &mut Chip) -> (Place, Piece) {
+    let mut whole = chip.copy_with_cut(None, 1);
+    Unit::power_on(&mut whole);
+    let place = *whole.last_record(0, Kind::Contents)[0].last().unwrap();
+    // первой операцией стёрли область, дальше каждый кусок это одна операция
+    chip.power_on(Some(1 + place.1 as u32 + 1));
+    Unit::power_on(chip);
+    assert!(chip.power_lost);
+    chip.shaky.clear();
+    chip.pieces[place.0][place.1] = [0; PIECE_BYTES];
+    chip.power_on(None);
+    (place, whole.pieces[place.0][place.1])
+}
+
+/// STOR-16, STOR-21. Нашёл испытатель, путь А. Перенос оборван, затем запуск после сброса в пути: действует прежняя область, в
+/// неё сохранили калибровку и неисправность. Назавтра недописанное оглавление второй области прочиталось. Действует всё равно
+/// та область, в которую сохраняли последней.
+#[test]
+fn unfinished_move_does_not_win_later() {
+    for new_profile in [true, false] {
+        let mut chip = calibrated_chip();
+        chip.leave_free(1, 300);
+        let (place, whole) = unfinished_move(&mut chip);
+        let mut unit = Unit::reset(&chip);
+        assert_eq!((unit.throttle_id(), unit.storage.contained.area), (Some(1), Area::Second));
+        unit.outputs.new_throttle_profile = new_profile.then(|| throttle(2));
+        unit.records.restore(fault(1, 31, 1));
+        unit.save(&mut chip);
+        chip.pieces[place.0][place.1] = whole;
+        let unit = Unit::key_on(&mut chip);
+        assert_eq!(unit.throttle_id(), Some(if new_profile { 2 } else { 1 }));
+        assert_eq!(unit.log(&chip), [(1, 31, 1)]);
+    }
+}
+
+/// Нашёл испытатель, путь Б. Перенос оборван так же, следующий запуск снова стирает вторую область, и питание пропадает после
+/// первой страницы: паспортов там уже нет, а недописанное оглавление осталось и прочиталось. Действует прежняя область.
+#[test]
+fn half_erased_area_does_not_win() {
+    let mut chip = calibrated_chip();
+    for ride in 2..40 {
+        let mut unit = Unit::key_on(&mut chip);
+        for code in [11, 31, 46] {
+            unit.records.restore(fault(ride, code, 1));
+        }
+        unit.save(&mut chip);
+    }
+    chip.leave_free(1, 100);
+    let (place, whole) = unfinished_move(&mut chip);
+    let before = chip.copy_with_cut(None, 1);
+    let log = Unit::reset(&chip).log(&chip);
+    assert!(place.1 >= 256 && log.len() == FAULT_LOG_SIZE);
+    for cut_at in 1..20 {
+        let mut chip = before.copy_with_cut(Some(cut_at), u64::from(cut_at));
+        Unit::power_on(&mut chip);
+        if chip.erases > 0 {
+            // стереть успели только первую страницу
+            chip.pieces[0] = before.pieces[0].clone();
+            chip.pieces[0][..256].fill(BLANK);
+        }
+        chip.shaky.clear();
+        chip.pieces[place.0][place.1] = whole;
+        let unit = Unit::reset(&chip);
+        assert_eq!((unit.throttle_id(), unit.grip_id(), unit.log(&chip)), (Some(1), Some(1), log.clone()), "{cut_at}");
+    }
+}
+
+/// STOR-21. Нашёл испытатель, путь В. Запись паспорта ручки оборвана дважды подряд, оба раза на последнем куске первой копии, и
+/// ни одна пока не читается. Затем сохранили новую калибровку. Какая бы из недописанных ни прочиталась потом, действует она.
+#[test]
+fn saved_profile_beats_every_torn_one() {
+    let mut chip = calibrated_chip();
+    let mut torn = vec![];
+    for id in [2, 3] {
+        let mut unit = Unit::power_on(&mut chip);
+        unit.outputs.new_grip_profile = Some(grip(id));
+        chip.power_on(Some(3));
+        assert_eq!(unit.save(&mut chip), None);
+        chip.shaky.clear();
+        let place = *chip.last_record(1, Kind::Grip)[0].last().unwrap();
+        let first_piece = chip.pieces[1].iter().rposition(|piece| *piece != BLANK).unwrap();
+        assert!(place.1 >= first_piece - 2);
+        torn.push(((1, first_piece), unit.storage.writing.unwrap().1.last_piece_of_first_copy()));
+        chip.pieces[1][first_piece] = [0; PIECE_BYTES];
+        chip.power_on(None);
+    }
+    let mut unit = Unit::power_on(&mut chip);
+    assert_eq!(unit.grip_id(), Some(1));
+    unit.outputs.new_grip_profile = Some(grip(4));
+    unit.save(&mut chip);
+    for ((area, piece), whole) in torn {
+        chip.pieces[area][piece] = whole;
+        assert_eq!(Unit::reset(&chip).grip_id(), Some(4));
+    }
+}
+
 /// STOR-09. Питание пропало на последнем куске первой копии нового паспорта. Сегодня этот кусок читается, а завтра нет. Когда
 /// бы питание ни пропало ещё раз, действует новый паспорт или прежний. Повреждённым его не считают: повреждения не было.
 #[test]
@@ -754,19 +860,73 @@ fn torn_profile_is_never_taken_for_a_damaged_one() {
     }
 }
 
-/// Вторая область испорчена целиком, переносить некуда. Действует прежняя: всё, что в ней лежит, цело, и в остаток места
-/// ещё можно писать.
+/// Перенос не удался: во второй области не пишется ни один кусок, или не помещается только вторая копия оглавления, а первая
+/// там осталась целой. Действует прежняя область, и сохранённое в неё потом не теряется.
 #[test]
 fn failed_move_keeps_the_old_area() {
+    let everything = Kind::Throttle.pieces() + Kind::Grip.pieces() + Kind::Baseline.pieces();
+    for good_pieces in [0, everything + Kind::Contents.copy_pieces()] {
+        let mut chip = calibrated_chip();
+        chip.leave_free(1, 300);
+        chip.bad = (good_pieces..AREA_PIECES).map(|piece| (0, piece)).collect();
+        let mut unit = Unit::key_on(&mut chip);
+        assert_eq!((chip.erases, unit.throttle_id(), unit.grip_id()), (2, Some(1), Some(1)));
+        unit.outputs.new_throttle_profile = Some(throttle(2));
+        unit.save(&mut chip);
+        let unit = Unit::reset(&chip);
+        assert_eq!((unit.throttle_id(), unit.grip_id()), (Some(2), Some(1)), "{good_pieces}");
+        let unit = Unit::key_on(&mut chip);
+        assert_eq!((unit.throttle_id(), unit.grip_id()), (Some(2), Some(1)), "{good_pieces}");
+    }
+}
+
+/// STOR-16. Зажигание включали много раз подряд, процессор не перезапускали, и место кончилось. Последние куски всё равно
+/// свободны. Питание пропадает на последнем оглавлении, и утром его есть куда записать заново до того, как стирать.
+#[test]
+fn last_room_is_kept_for_the_contents() {
     let mut chip = calibrated_chip();
-    chip.leave_free(1, 300);
-    chip.bad = (0..AREA_PIECES).map(|piece| (0, piece)).collect();
-    let mut unit = Unit::key_on(&mut chip);
-    assert_eq!((chip.erases, unit.throttle_id(), unit.grip_id()), (2, Some(1), Some(1)));
-    unit.outputs.new_throttle_profile = Some(throttle(2));
-    unit.save(&mut chip);
-    let unit = Unit::key_on(&mut chip);
-    assert_eq!((unit.throttle_id(), unit.grip_id()), (Some(2), Some(1)));
+    chip.leave_free(1, 100);
+    let mut unit = Unit::power_on(&mut chip); // перенос: в первой области одно оглавление
+    while unit.storage.contained.free() >= Kind::Contents.pieces() + SPARE_ROOM {
+        unit.storage.begin_ride();
+        unit.save(&mut chip);
+    }
+    unit.storage.begin_ride();
+    for _ in 0..100 {
+        unit.tick(&mut chip);
+    }
+    let (free, saved) = (unit.storage.contained.free(), unit.saved());
+    assert!(free >= SPARE_ROOM && !saved, "{free}");
+    let writes = chip.writes;
+    chip.power_on(Some(1 + Kind::Contents.pieces() as u32));
+    Unit::power_on(&mut chip);
+    // первые шесть кусков это новое оглавление, и только седьмой операцией стирают вторую область
+    assert_eq!((chip.writes - writes, chip.erases > 0, chip.power_lost), (Kind::Contents.pieces() as u32, true, true));
+}
+
+/// STOR-21. У повреждённой записи номер стал огромным. Его не принимают всерьёз: иначе следующим записям не хватило бы чисел.
+#[test]
+fn absurd_number_is_ignored() {
+    for (area, kind) in [(1, Kind::Throttle), (1, Kind::Fault), (0, Kind::Contents), (0, Kind::Grip)] {
+        let mut chip = calibrated_chip();
+        chip.leave_free(1, 100);
+        let mut unit = Unit::key_on(&mut chip); // теперь действует первая область, а во второй прежние записи
+        unit.records.restore(fault(2, 31, 1));
+        unit.save(&mut chip);
+        chip.leave_free(0, 100);
+        let mut unit = Unit::key_on(&mut chip); // и обратно: действует вторая
+        unit.records.restore(fault(3, 31, 1));
+        unit.save(&mut chip);
+        let last_number = Storage::read(&chip).contained.last_number();
+        let (head_area, head_piece) = chip.last_record(area, kind)[0][0];
+        chip.pieces[head_area][head_piece][4..].fill(0xFF);
+        let storage = Storage::read(&chip);
+        assert_eq!((storage.contained.area, storage.contained.last_number()), (Area::Second, last_number), "{kind:?}");
+        let mut unit = Unit::key_on(&mut chip);
+        unit.outputs.new_throttle_profile = Some(throttle(2));
+        unit.save(&mut chip);
+        assert_eq!(Unit::reset(&chip).throttle_id(), Some(2), "{kind:?}");
+    }
 }
 
 /// Копию паспорта нужно восстановить, а места едва хватает на поездку. После восстановления его должно хватать снова.
@@ -803,7 +963,7 @@ fn bad_pieces_are_stepped_over() {
         chip.bad =
             (0..2).flat_map(|area| (0..AREA_PIECES).map(move |piece| (area, piece))).filter(|_| dice.next(50) == 0).collect();
         let mut known = Known::default();
-        for _ in 0..60 {
+        for _ in 0..150 {
             known.ride(&mut chip, &dice);
         }
         assert!(chip.erases > 1 && known.throttle_saved > 5, "{} {}", chip.erases, known.throttle_saved);
@@ -829,12 +989,19 @@ struct Known {
 
 impl Known {
     /// Поездка: запуск процессора, проверка памяти, случайные события. Питание может пропасть в любую минуту.
+    /// Каждый четвёртый запуск после сброса в пути.
     fn ride(&mut self, chip: &mut Chip, dice: &Dice) {
+        self.ride_after(dice.next(4) == 0, chip, dice);
+    }
+
+    fn ride_after(&mut self, after_reset: bool, chip: &mut Chip, dice: &Dice) {
         self.check(chip, &Storage::read(chip));
-        let mut unit = Unit::power_on(chip);
-        assert!(unit.storage.contained.free() >= RIDE_ROOM || chip.power_lost || !chip.bad.is_empty());
+        let mut unit = if after_reset { Unit::reset(chip) } else { Unit::power_on(chip) };
+        assert!(after_reset || unit.storage.contained.free() >= RIDE_ROOM || chip.power_lost || !chip.bad.is_empty());
         let erases = chip.erases;
-        unit.storage.begin_ride();
+        if !after_reset {
+            unit.storage.begin_ride();
+        }
         // паспорт, который дали до обрыва питания и не сохранили, пропал вместе с оперативной памятью
         let (mut throttle_now, mut grip_now) = (self.throttle_saved, self.grip_saved);
         for _ in 0..1 + dice.next(4) {
@@ -852,8 +1019,11 @@ impl Known {
                 2 => unit.ignition_on = !unit.ignition_on,
                 _ => {
                     let code = faults::FAULT_TABLE[dice.next(FAULT_COUNT as u32) as usize].code;
-                    let repeats = unit.records.iter().find(|record| record.code == code).map_or(1, |record| record.repeats + 1);
-                    unit.records.restore(fault(unit.storage.ignition_number(), code, repeats));
+                    // после сброса в пути поездка та же, и повторы продолжаются
+                    let key = (unit.storage.ignition_number(), code);
+                    let saved = self.faults.iter().find(|(saved, _)| *saved == key).map_or(0, |(_, repeats)| *repeats);
+                    let counted = unit.records.iter().find(|record| record.code == code).map_or(0, |record| record.repeats);
+                    unit.records.restore(fault(key.0, code, saved.max(counted) + 1));
                 }
             }
             if unit.save(chip).is_none() {
@@ -924,7 +1094,7 @@ fn power_fails_everywhere(seed: u64) -> (u32, u32) {
     let (chip, known) = loop {
         let before = (chip.copy_with_cut(None, 7), known.clone());
         let erases = chip.erases;
-        known.ride(&mut chip, &dice);
+        known.ride_after(false, &mut chip, &dice);
         if chip.erases > erases && before.1.throttle_saved > 0 && before.1.grip_saved > 0 {
             break before;
         }
@@ -934,7 +1104,7 @@ fn power_fails_everywhere(seed: u64) -> (u32, u32) {
         let mut chip = chip.copy_with_cut(Some(cut_at), seed + u64::from(cut_at));
         let mut known = known.clone();
         let dice = Dice::new(seed * 1000 + u64::from(cut_at));
-        known.ride(&mut chip, &dice);
+        known.ride_after(false, &mut chip, &dice);
         if !chip.power_lost {
             break;
         }

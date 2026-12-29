@@ -33,7 +33,7 @@ impl<T> Stored<T> {
     fn keep_newest(slot: &mut Option<Self>, value: T, number: u32, inverted: bool) {
         match slot {
             Some(stored) if stored.number > number => {}
-            Some(stored) if stored.number == number && inverted => stored.mark(inverted),
+            Some(stored) if stored.number == number => stored.mark(inverted),
             _ => {
                 let mut stored = Self { value, number, usual_copy: false, inverted_copy: false };
                 stored.mark(inverted);
@@ -127,6 +127,15 @@ pub(super) enum Progress {
     NoRoom,
 }
 
+/// Номера оглавлений одной области.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ContentsNumbers {
+    /// Новейшее целое, ноль: оглавления нет.
+    pub(super) whole: u32,
+    /// Наибольший номер, который виден, даже у недописанного.
+    pub(super) visible: u32,
+}
+
 /// Что лежит в области.
 #[derive(Clone, Debug)]
 pub(super) struct Contained {
@@ -161,17 +170,43 @@ impl Contained {
 
     pub(super) fn read(memory: &impl Memory, area: Area) -> Self {
         let mut contained = Self::blank(area, 0);
-        contained.used = scan(memory, area, |_| true, |piece, record, inverted| contained.remember(piece, record, inverted));
+        contained.used = scan(
+            memory,
+            area,
+            |_| true,
+            |piece, head, record| match record {
+                Some(record) => contained.remember(piece, record, head.inverted),
+                None => contained.notice_number(head.number),
+            },
+        );
         contained
     }
 
-    /// Номер новейшего оглавления в области, ноль: оглавления нет. Остальные записи пропускаем по их длине, не проверяя: так
-    /// вдвое быстрее. От недописанной записи осталось одно начало: тогда вместе с ней пропустим и то, что лежит сразу за ней.
-    /// Выбор области от этого не меняется: любое оглавление действующей области новее всех оглавлений второй.
-    pub(super) fn newest_contents(memory: &impl Memory, area: Area) -> u32 {
-        let mut newest = 0;
-        scan(memory, area, |kind| kind == Kind::Contents, |_, record, _| newest = newest.max(record.number));
-        newest
+    /// Номера оглавлений области. Остальные записи пропускаем по их длине, не проверяя: так вдвое быстрее. От недописанной
+    /// записи осталось одно начало: тогда вместе с ней пропустим и то, что лежит сразу за ней. Выбор области от этого не
+    /// меняется: любое оглавление действующей области новее всех оглавлений второй.
+    pub(super) fn contents_numbers(memory: &impl Memory, area: Area) -> ContentsNumbers {
+        let mut numbers = ContentsNumbers::default();
+        scan(
+            memory,
+            area,
+            |kind| kind == Kind::Contents,
+            |_, head, record| {
+                numbers.visible = numbers.visible.max(head.number);
+                if record.is_some() {
+                    numbers.whole = numbers.whole.max(head.number);
+                }
+            },
+        );
+        numbers
+    }
+
+    /// Номер записи, которая сейчас не читается. Недописанная может прочитаться завтра, поэтому следующая запись обязана
+    /// получить номер больше (STOR-21). Слишком большой номер сам испорчен: столько записей в области не помещается.
+    pub(super) fn notice_number(&mut self, number: u32) {
+        if number <= self.last_number.saturating_add(AREA_PIECES as u32) {
+            self.last_number = self.last_number.max(number);
+        }
     }
 
     /// Записей для этой программы здесь нет. Занятое место остаётся занятым.
@@ -180,9 +215,6 @@ impl Contained {
     }
 
     /// Учесть целую копию: прочитанную при запуске или только что записанную. Копии приходят в том порядке, в каком лежат.
-    ///
-    /// Номер недописанной записи получает следующая. Если недописанный кусок однажды всё же прочитается, номера совпадут.
-    /// Поэтому обычная копия с тем же номером заменяет прежнюю: она лежит дальше, значит, новее.
     fn remember(&mut self, piece: usize, record: &Record, inverted: bool) {
         self.last_number = self.last_number.max(record.number);
         let number = record.number;
@@ -225,7 +257,7 @@ impl Contained {
         self.contents.as_ref().map_or(0, |contents| contents.number)
     }
 
-    /// Номер последней записи.
+    /// Наибольший номер, который видели в этой области и в оглавлениях второй.
     pub(super) fn last_number(&self) -> u32 {
         self.last_number
     }
@@ -282,10 +314,15 @@ fn remember<T>(slot: &mut Option<Stored<T>>, value: Option<T>, number: u32, inve
     }
 }
 
-/// Перебрать по порядку целые копии нужных видов. Ответ: сколько кусков занято.
+/// Перебрать по порядку копии нужных видов. Копия не цела: отдаём только её начало. Ответ: сколько кусков занято.
 ///
 /// Каждая копия находится сама по себе, по своему началу. Поэтому испорченный кусок не прячет то, что лежит за ним.
-fn scan(memory: &impl Memory, area: Area, wanted: impl Fn(Kind) -> bool, mut found: impl FnMut(usize, &Record, bool)) -> usize {
+fn scan(
+    memory: &impl Memory,
+    area: Area,
+    wanted: impl Fn(Kind) -> bool,
+    mut found: impl FnMut(usize, Head, Option<&Record>),
+) -> usize {
     let (mut piece, mut used) = (0usize, 0);
     let mut record = Record::blank(); // одна на всю область: переносить триста байтов ради каждой копии слишком долго
     while piece < AREA_PIECES {
@@ -296,11 +333,12 @@ fn scan(memory: &impl Memory, area: Area, wanted: impl Fn(Kind) -> bool, mut fou
         }
         let length = match start.and_then(Head::recognise) {
             Some(head) if !wanted(head.kind) => head.kind.copy_pieces(),
-            Some(head) if read_record(&mut record, memory, area, piece, head) => {
-                found(piece, &record, head.inverted);
-                head.kind.copy_pieces()
+            Some(head) => {
+                let whole = read_record(&mut record, memory, area, piece, head);
+                found(piece, head, whole.then_some(&record));
+                if whole { head.kind.copy_pieces() } else { 1 }
             }
-            _ => 1,
+            None => 1,
         };
         piece = piece.saturating_add(length);
         used = piece;
