@@ -54,6 +54,8 @@ pub const GRIP_RELEASE_TIME_MS: u32 = 50;
 pub const GRIP_TRAVEL_MIN_SHARE: f32 = 0.15;
 /// мс: сколько времени положение должно быть устойчивым, чтобы стать нулём.
 pub const GRIP_ZERO_TIME_MS: u32 = 100;
+/// % хода: на сколько ручку поворачивают, прежде чем заслонка начнёт открываться.
+pub const GRIP_ZERO_MARGIN_PCT: f32 = 1.6;
 /// % хода: допуск отпущенной ручки.
 pub const GRIP_ZERO_TOLERANCE_PCT: f32 = 5.0;
 

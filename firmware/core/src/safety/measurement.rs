@@ -611,22 +611,21 @@ enum ZeroState {
     Accepted,
 }
 
-/// Ноль ручки, один на два датчика. Отсчитывается от паспорта, % хода.
+/// Ноль ручки, один на два датчика: с этого положения заслонка начинает открываться. Отсчитывается от отпущенного положения
+/// в паспорте, % хода.
 #[derive(Clone, Copy, Debug)]
 struct GripZero {
     state: ZeroState,
     zero_pct: f32,
-    /// Ноль при включении зажигания. От него считаем наибольший сдвиг в пути (MEAS-20).
-    at_ignition_pct: f32,
     /// Наибольшее положение, пока ждём отпускания.
     peak_pct: f32,
     steady: Steady,
 }
 
 impl GripZero {
-    /// Ноль паспорта (MEAS-25).
+    /// Ноль паспорта (MEAS-13, MEAS-25).
     const fn from_profile() -> Self {
-        Self { state: ZeroState::Accepted, zero_pct: 0.0, at_ignition_pct: 0.0, peak_pct: 0.0, steady: Steady::new() }
+        Self { state: ZeroState::Accepted, zero_pct: GRIP_ZERO_MARGIN_PCT, peak_pct: 0.0, steady: Steady::new() }
     }
 
     fn not_taken() -> Self {
@@ -650,16 +649,10 @@ impl GripZero {
         }
     }
 
-    /// Первое достоверное положение после включения зажигания (MEAS-13).
+    /// Первое достоверное положение после включения зажигания. Ручка не выше допуска: остаётся ноль паспорта (MEAS-13).
     fn take_at_ignition(&mut self, position: f32) {
-        if position > GRIP_ZERO_TOLERANCE_PCT {
-            self.state = ZeroState::Waiting;
-            self.peak_pct = position;
-            return;
-        }
-        self.state = ZeroState::Accepted;
-        self.zero_pct = position.max(-GRIP_ZERO_TOLERANCE_PCT);
-        self.at_ignition_pct = self.zero_pct;
+        self.state = if position > GRIP_ZERO_TOLERANCE_PCT { ZeroState::Waiting } else { ZeroState::Accepted };
+        self.peak_pct = position;
     }
 
     /// Водитель должен отпустить ручку, тогда устойчивое положение станет нулём (MEAS-15).
@@ -668,21 +661,26 @@ impl GripZero {
         let steady = self.steady.update(position);
         if steady && self.peak_pct - position > GRIP_ZERO_TOLERANCE_PCT {
             self.state = ZeroState::Accepted;
-            self.zero_pct = position;
+            self.zero_pct = Self::above(position);
             self.steady.restart();
         }
     }
 
-    /// В пути ноль только уменьшаем: отпущенную ручку нельзя отличить от чуть открытой (MEAS-14, MEAS-20).
+    /// Водитель отпустил ручку не до конца, и ноль встал выше нуля паспорта. Опускаем его вслед за ручкой (MEAS-14). Ноль
+    /// паспорта не сдвигается никогда (MEAS-20), поэтому удар по исправной ручке ничего не меняет.
     fn follow_down(&mut self, position: f32, sensors_agree: bool) {
-        if position >= self.zero_pct || !sensors_agree {
+        if Self::above(position) >= self.zero_pct || !sensors_agree {
             self.steady.restart();
             return;
         }
         if self.steady.update(position) {
-            let lowest_allowed = self.at_ignition_pct - GRIP_ZERO_TOLERANCE_PCT;
-            self.zero_pct = position.max(lowest_allowed).min(self.zero_pct);
+            self.zero_pct = Self::above(position);
         }
+    }
+
+    /// Ноль для ручки, отпущенной в этом положении.
+    fn above(released_pct: f32) -> f32 {
+        released_pct.max(0.0) + GRIP_ZERO_MARGIN_PCT
     }
 
     /// Пересчитать положения от принятого нуля.
@@ -704,7 +702,6 @@ impl GripZero {
             ZeroState::Accepted => 2,
         });
         to.f32(self.zero_pct);
-        to.f32(self.at_ignition_pct);
         to.f32(self.peak_pct);
     }
 
@@ -714,7 +711,7 @@ impl GripZero {
             1 => ZeroState::Waiting,
             _ => ZeroState::Accepted,
         };
-        Some(Self { state, zero_pct: from.f32()?, at_ignition_pct: from.f32()?, peak_pct: from.f32()?, steady: Steady::new() })
+        Some(Self { state, zero_pct: from.f32()?, peak_pct: from.f32()?, steady: Steady::new() })
     }
 }
 
@@ -904,43 +901,19 @@ mod tests {
         assert_eq!(throttle.step(pair(37.0, 38.0), &THROTTLE_RULES).pct, Some(38.0));
     }
 
-    /// При включении ручка на 3 %: это ноль. В пути ручка устойчиво на 1 %: через 100 мс ноль 1 %.
+    /// MEAS-13, MEAS-20: ноль на 1,6 % выше отпущенного положения в паспорте. Его не сдвигают ни ручка на 5 % при включении
+    /// зажигания, ни удар по ручке на закрытие, ни датчики, которые ушли на 9 % вниз.
     #[test]
-    fn zero_taken_at_ignition_and_follows_down() {
+    fn zero_is_taken_from_profile() {
         let mut zero = GripZero::not_taken();
-        zero.update(&reading(3.0, 3.0), true);
-        assert_eq!((zero.zero_pct, zero.status()), (3.0, GripZeroStatus::Accepted));
-        for _ in 0..100 {
-            zero.update(&reading(1.0, 1.0), true);
+        for position in [5.0, 0.0, -0.28, 0.0, -9.0, 0.0] {
+            (0..300).for_each(|_| zero.update(&reading(position, position), true));
+            assert_eq!((zero.zero_pct, zero.status()), (1.6, GripZeroStatus::Accepted), "ручка {position}");
         }
-        assert_eq!(zero.zero_pct, 3.0);
-        zero.update(&reading(1.0, 1.0), true);
-        assert_eq!(zero.zero_pct, 1.0);
-        for _ in 0..300 {
-            zero.update(&reading(-9.0, -9.0), true);
-        }
-        assert_eq!(zero.zero_pct, -2.0); // не дальше 5 % от нуля при включении
     }
 
-    /// MEAS-13: при включении ручка на 8 % ниже нуля паспорта, это больше допуска. Нулём становится нижний предел.
-    #[test]
-    fn zero_below_tolerance_is_limited() {
-        let mut zero = GripZero::not_taken();
-        zero.update(&reading(-8.0, -8.0), true);
-        assert_eq!((zero.zero_pct, zero.status()), (-5.0, GripZeroStatus::Accepted));
-    }
-
-    /// Датчики не согласованы: ноль в пути не меняем.
-    #[test]
-    fn zero_needs_agreement() {
-        let mut zero = GripZero::from_profile();
-        for _ in 0..300 {
-            zero.update(&reading(-3.0, 4.0), false);
-        }
-        assert_eq!(zero.zero_pct, 0.0);
-    }
-
-    /// При включении ручка на 8 %. Водитель открыл до 60 % и отпустил: нулём становятся 8 %.
+    /// При включении ручка на 8 %. Водитель открыл до 60 % и отпустил до 8 %: ноль на 9,6 %. В пути отпустил до 3 %: через
+    /// 100 мс ноль на 4,6 %. Датчики не согласованы: ноль стоит. Ниже нуля паспорта он не опускается.
     #[test]
     fn zero_waits_for_release() {
         let mut zero = GripZero::not_taken();
@@ -955,7 +928,14 @@ mod tests {
         for _ in 0..101 {
             zero.update(&reading(8.0, 8.0), true);
         }
-        assert_eq!((zero.zero_pct, zero.status()), (8.0, GripZeroStatus::Accepted));
+        assert_eq!((zero.zero_pct, zero.status()), (9.6, GripZeroStatus::Accepted));
+        (0..300).for_each(|_| zero.update(&reading(-3.0, 4.0), false));
+        (0..100).for_each(|_| zero.update(&reading(3.0, 3.0), true));
+        assert_eq!(zero.zero_pct, 9.6);
+        zero.update(&reading(3.0, 3.0), true);
+        assert_eq!(zero.zero_pct, 4.6);
+        (0..300).for_each(|_| zero.update(&reading(-9.0, -9.0), true));
+        assert_eq!(zero.zero_pct, 1.6);
     }
 
     /// Два движения ручки, датчик 1 стоит на нуле. Ответы проверки по циклам, где ручка вернулась.

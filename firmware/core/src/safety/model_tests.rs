@@ -237,8 +237,11 @@ impl Bike {
         self.inputs.throttle_raw_1 = self.reading(self.throttle, self.real.sensor_1, self.throttle_sensors[0], sag);
         self.inputs.throttle_raw_2 = self.reading(self.throttle, self.real.sensor_2, self.throttle_sensors[1], sag);
         let (sag_1, sag_2) = (self.inputs.grip_supply_1_v / 5.0, self.inputs.grip_supply_2_v / 5.0);
-        self.inputs.grip_raw_1 = self.reading(self.grip, self.grip_ends[0], self.grip_sensors[0], sag_1);
-        self.inputs.grip_raw_2 = self.reading(self.grip, self.grip_ends[1], self.grip_sensors[1], sag_2);
+        // `grip` это сколько просит рука: свободный ход ручки она выбирает сама. Калибровка меряет ручку без него
+        let free_play = self.grip > 0.0 && self.last.mode != Mode::GripCalibration;
+        let turned = if free_play { self.grip + limits::GRIP_ZERO_MARGIN_PCT } else { self.grip };
+        self.inputs.grip_raw_1 = self.reading(turned, self.grip_ends[0], self.grip_sensors[0], sag_1);
+        self.inputs.grip_raw_2 = self.reading(turned, self.grip_ends[1], self.grip_sensors[1], sag_2);
     }
 
     /// Показание одного датчика: положение, поломка, шум и питание.

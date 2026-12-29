@@ -1,23 +1,26 @@
 //! STRT-05: каждое поле сохранённого состояния переживает сброс. На поле одна проверка.
 use super::*;
 
-/// Ноль ручки 3 %, наименьший разрешённый в пути 3 − 5 = −2 % (MEAS-13, MEAS-20).
+/// Ручка погнута и отпущенной показывает 9,6 %: рука в модели уже выбрала свободный ход 1,6. Ноль встал ещё на 1,6 % выше и
+/// переживает сброс (MEAS-15).
 #[test]
 fn grip_zero() {
     let mut bike = Bike::parked();
-    bike.grip = 3.0;
+    bike.grip = 8.0;
     bike.key_on();
     bike.run(1200);
-    bike.reset(true);
-    assert_eq!(bike.last.setpoint_pct, 0.0);
-    bike.grip = -4.0;
+    bike.grip = 60.0;
+    bike.run(100);
+    bike.grip = 8.0;
     bike.run(300);
-    bike.grip = 10.0;
+    assert_eq!(bike.last.setpoint_pct, 0.0);
+    bike.reset(true);
+    bike.grip = 28.0;
     bike.run(10);
-    assert!((bike.last.setpoint_pct - 12.0).abs() < 0.01, "{}", bike.last.setpoint_pct);
+    assert!((bike.last.setpoint_pct - 18.4).abs() < 0.01, "{}", bike.last.setpoint_pct);
 }
 
-/// Ждём отпускания ручки, водитель уже открывал её до 60 %. После сброса ноль 8 % всё равно принимают (MEAS-15).
+/// Ждём отпускания погнутой ручки, водитель уже открывал её до 60 %. После сброса её положение всё равно принимают (MEAS-15).
 #[test]
 fn waiting_for_grip_release() {
     let mut bike = Bike::parked();
@@ -31,7 +34,7 @@ fn waiting_for_grip_release() {
     bike.run(300);
     bike.grip = 28.0;
     bike.run(300);
-    assert!((bike.throttle - 20.0).abs() < 1.0, "{}", bike.throttle);
+    assert!((bike.throttle - 18.4).abs() < 1.0, "{}", bike.throttle);
 }
 
 /// Исключённый датчик заслонки «ожил» и врёт. После сброса ему по-прежнему не верят (MEAS-06).

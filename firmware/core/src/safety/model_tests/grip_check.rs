@@ -233,3 +233,27 @@ fn undoubted_sensor_is_trusted() {
         assert_limp(&mut bike);
     }
 }
+
+/// Живой стенд, 29.12.2026: по ручке ударили на закрытие. Датчики показали на 0,28 и 0,1 % меньше и вернулись. Прежняя программа
+/// приняла просадку за новый ноль и держала заслонку приоткрытой до выключения зажигания (MEAS-20). То же для дрейфа датчиков:
+/// запас 1,6 % закрывает его, дальше отпущенная ручка чуть открывает заслонку.
+#[test]
+fn released_grip_keeps_the_throttle_closed() {
+    for (slammed, drifted, open_pct) in
+        [([-0.28, -0.1], [0.0, 0.0], 0.0), ([-3.0, -3.0], [1.5, 1.5], 0.0), ([0.0, 0.0], [2.6, 2.6], 1.0)]
+    {
+        for main in [0, 1] {
+            let mut bike = Bike::riding_at(30.0);
+            bike.grip = 0.0;
+            bike.run(400);
+            bike.grip_sensors = [slammed[main], slammed[1 - main]].map(Broken::Offset);
+            bike.run(6000);
+            bike.grip_sensors = drifted.map(Broken::Offset);
+            bike.run(1000);
+            assert!((bike.last.setpoint_pct - open_pct).abs() < 0.02, "{slammed:?} {drifted:?} {}", bike.last.setpoint_pct);
+            assert!((bike.throttle - open_pct).abs() < 0.3 && bike.codes().is_empty(), "{slammed:?} {}", bike.throttle);
+            let motor_voltage_v = bike.last.bridge_command.motor_voltage_v();
+            assert!(open_pct > 0.0 || motor_voltage_v == Some(0.0), "{slammed:?} {motor_voltage_v:?}");
+        }
+    }
+}

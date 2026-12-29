@@ -322,9 +322,8 @@ fn weak_hand_does_not_keep_the_throttle_open() {
                 bike.run(500);
                 bike.grip = 0.0;
                 bike.run(1000);
-                // до `closed_release_pct`, 0,6 %, регулятор считает, что заслонка на упоре. Ещё 0,05 % это шум датчика. Столько
-                // же остаётся и у исправной заслонки с настоящими числами в паспорте
-                assert!(bike.throttle <= limits::CLOSED_RELEASE_PCT + 0.05, "{hand}, ручка {grip}: {}", bike.throttle);
+                // раньше заслонка иногда оставалась на 0,6 %: у `closed_release_pct` шум датчика менял решение «на упоре»
+                assert!(bike.throttle <= 0.05, "{hand}, ручка {grip}: {}", bike.throttle);
                 assert_eq!((bike.last.mode, bike.codes()), (Mode::Normal, vec![]), "{hand}, ручка {grip}");
             }
         }

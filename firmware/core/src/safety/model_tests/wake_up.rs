@@ -7,20 +7,20 @@ fn set_sensor_supplies(bike: &mut Bike, supply_v: f32) {
     (bike.inputs.grip_supply_1_v, bike.inputs.grip_supply_2_v) = (supply_v, supply_v);
 }
 
-/// Всё исправно: проверка прошла, кодов нет, ноль ручки 2 %, заслонка следует за ручкой.
+/// Всё исправно: проверка прошла, кодов нет, заслонка следует за ручкой.
 fn assert_healthy(bike: &mut Bike, what: &str) {
     bike.wait(1300, |bike| bike.last.mode == Mode::Normal);
     bike.inputs.engine_rpm = 1400.0;
     bike.run(100);
     assert_eq!((bike.codes(), bike.last.setpoint_pct), (vec![], 0.0), "{what}");
-    bike.grip = 52.0;
+    bike.grip = 50.0;
     bike.run(400);
     assert!((bike.throttle - 50.0).abs() < 0.5, "{what} {}", bike.throttle);
 }
 
-/// Зажигание включили, ручка отпущена и показывает 2 %.
+/// Зажигание включили, ручка отпущена.
 fn key_on_with_supply(bike: &mut Bike, supply_v: f32) {
-    bike.grip = 2.0;
+    bike.grip = 0.0;
     set_sensor_supplies(bike, supply_v);
     bike.key_on();
 }
@@ -59,7 +59,7 @@ fn silent_sensors_wake_up() {
 fn low_grip_supply_in_first_cycle() {
     for sensor in 0..2 {
         let mut bike = Bike::parked();
-        bike.grip = 2.0;
+        bike.grip = 0.0;
         *[&mut bike.inputs.grip_supply_1_v, &mut bike.inputs.grip_supply_2_v][sensor] = 2.5;
         bike.key_on();
         set_sensor_supplies(&mut bike, 5.0);

@@ -163,13 +163,15 @@ fn another_throttle(dice: &mut Dice) -> Passport {
 }
 
 /// CTRL-19: задание всё время движется или лежит на нуле, поэтому импульсов нет и совпасть обязан каждый цикл.
-/// Два миллиона циклов, сила мотора закреплена. Разница это округление.
+/// Два миллиона циклов, сила мотора закреплена. Разница это округление. У самого упора регуляторы отличаются намеренно,
+/// решение 48: заслонка отскочила или датчик ошибся на 1 %, прежний снова подаёт напряжение, новый нет. Поэтому до 1 % задания
+/// не сравниваем, а датчик ошибается, только когда заслонка дальше 5 %.
 #[test]
 fn moving_setpoint_gives_the_same_voltage() {
     let mut dice = Dice(20_261_227);
     let (mut setpoint, mut target, mut speed, mut hold_ms) = (20.0f32, 20.0f32, 500.0, 0);
     let (mut supply_v, mut offset, mut noise) = (13.2, 0.0, 0.025);
-    let (mut cycles, mut throttles, mut largest) = (0, 0, 0.0f32);
+    let (mut cycles, mut compared, mut throttles, mut largest) = (0, 0, 0, 0.0f32);
     while cycles < 2_000_000 {
         let passport = another_throttle(&mut dice);
         let map = passport.map;
@@ -194,19 +196,24 @@ fn moving_setpoint_gives_the_same_voltage() {
             if setpoint == 0.0 && throttle.x < 5.0 {
                 throttle.x *= 0.8; // на упоре импульсов тоже нет, лишь бы заслонка до него дошла
             }
-            let position = throttle.x + if target > 0.0 { offset + dice.between(-noise, noise) } else { 0.0 };
+            let error = if target > 0.0 { offset + dice.between(-noise, noise) } else { 0.0 };
+            let position = throttle.x + if throttle.x > 5.0 { error } else { 0.0 };
             let code = |closed: f32, open: f32| closed + (open - closed) * position / 100.0;
             let codes = (code(map.r1_closed, map.r1_open), code(map.r2_closed, map.r2_open));
             let Drive::Volts(old_v) = old.takt(setpoint, codes.0, codes.1, supply_v) else { break };
             assert_eq!(old.zhurnal().ev & ev::STUKNUL, 0, "импульс: здесь сравнивать нельзя");
-            largest = largest.max((new.step(setpoint, old.mesto()) - old_v).abs());
+            let difference = (new.step(setpoint, old.mesto()) - old_v).abs();
+            if setpoint > 1.0 {
+                largest = largest.max(difference);
+                compared += 1;
+            }
             throttle.takt(old_v, &passport);
             cycles += 1;
         }
         supply_v = dice.between(11.0, 15.0); // при меньшем напряжении новый регулятор закрывает быстрее
     }
-    println!("заслонок {throttles}, наибольшая разница {largest} В");
-    assert!(throttles > 20 && largest < 0.000_1);
+    println!("заслонок {throttles}, сравнили циклов {compared}, наибольшая разница {largest} В");
+    assert!(throttles > 20 && compared > 1_500_000 && largest < 0.000_1);
 }
 
 /// CTRL-23: задание ползёт 0,5…3,9 % хода в секунду вверх и вниз, 10 с. Заслонка отстаёт не больше чем на 1 %.

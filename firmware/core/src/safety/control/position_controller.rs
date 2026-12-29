@@ -334,11 +334,13 @@ struct Travel {
     setpoint_anchor_pct: f32,
     /// Сколько циклов подряд задание движется медленно.
     slow_cycles: u32,
+    /// Заслонка на упоре «закрыто».
+    at_stop: bool,
 }
 
 impl Travel {
     fn standing_at(setpoint_pct: f32) -> Self {
-        Self { travel_direction: 0.0, setpoint_anchor_pct: setpoint_pct, slow_cycles: 0 }
+        Self { travel_direction: 0.0, setpoint_anchor_pct: setpoint_pct, slow_cycles: 0, at_stop: false }
     }
 
     /// Шаг 3. Выбрать состояние: задание движется, стоит или заслонка на упоре.
@@ -348,9 +350,14 @@ impl Travel {
         } else {
             self.look_for_turn_or_stop(setpoint);
         }
+        // решили «закрыто» и остаёмся при этом, пока заслонка не ушла заметно: у одной границы шум датчика менял бы решение
+        let near_pct = if self.at_stop { STOP_TOLERANCE_PCT } else { CLOSED_RELEASE_PCT };
+        self.at_stop = self.travel_direction == 0.0
+            && setpoint.filt_pct <= rest_pct + CLOSED_ZONE_PCT
+            && position_pct <= rest_pct + near_pct;
         if self.travel_direction != 0.0 {
             PositionControllerState::Tracking
-        } else if setpoint.filt_pct <= rest_pct + CLOSED_ZONE_PCT && position_pct <= rest_pct + CLOSED_RELEASE_PCT {
+        } else if self.at_stop {
             PositionControllerState::AtStop
         } else {
             PositionControllerState::ImpulsePositioning
@@ -388,7 +395,7 @@ impl Travel {
 
     /// Движение началось или повернуло: медленные циклы считают с нуля.
     fn go(&mut self, direction: f32, setpoint_filt_pct: f32) {
-        *self = Self { travel_direction: direction, setpoint_anchor_pct: setpoint_filt_pct, slow_cycles: 0 };
+        *self = Self { travel_direction: direction, setpoint_anchor_pct: setpoint_filt_pct, slow_cycles: 0, at_stop: false };
     }
 }
 
@@ -902,6 +909,27 @@ mod tests {
             let (delayed_pct, delayed_rate_pct_s) = (filt_pct, 0.0);
             let setpoint = SmoothSetpoint { filt_pct, rate_pct_s: 0.0, accel_pct_s2: 0.0, delayed_pct, delayed_rate_pct_s };
             assert_eq!(Travel::standing_at(filt_pct).choose_state(&setpoint, position_pct, 0.0), expected);
+        }
+    }
+
+    /// Решение «на упоре» шум датчика у 0,6 % не меняет. Меняют его заслонка дальше 2 % и открытое задание.
+    #[test]
+    fn at_stop_is_kept() {
+        let standing = |filt_pct: f32| SmoothSetpoint {
+            filt_pct,
+            rate_pct_s: 0.0,
+            accel_pct_s2: 0.0,
+            delayed_pct: filt_pct,
+            delayed_rate_pct_s: 0.0,
+        };
+        for (filt_pct, position_pct, expected) in [
+            (0.05, 0.65, PositionControllerState::AtStop),
+            (0.05, 2.1, PositionControllerState::ImpulsePositioning),
+            (0.15, 0.65, PositionControllerState::ImpulsePositioning),
+        ] {
+            let mut travel = Travel::standing_at(0.05);
+            assert_eq!(travel.choose_state(&standing(0.05), 0.59, 0.0), PositionControllerState::AtStop);
+            assert_eq!(travel.choose_state(&standing(filt_pct), position_pct, 0.0), expected, "{filt_pct}, {position_pct}");
         }
     }
 
