@@ -70,6 +70,7 @@ class Cable:
 
 class Rig:
     """Виртуальный стенд, ноутбук и человек."""
+    started = []  # всё, что запустили: проверка могла упасть посередине
 
     def __init__(self, binary, folder, **environment):
         self.folder, self.binary = folder, binary
@@ -78,6 +79,7 @@ class Rig:
         environment |= {'TETC_PORT': os.ttyname(self.cable.board_end), 'TETC_HANDS': os.path.join(folder, 'hands'), 'TETC_TRACE': os.path.join(folder, 'trace')}
         self.board = subprocess.Popen([binary, '--ignored', '--exact', 'safety::model_tests::virtual_bench::virtual_bench', '--nocapture'],
                                       env=environment, stdout=subprocess.DEVNULL, stderr=open(os.path.join(folder, 'board.txt'), 'w'))
+        self.started.append(self.board)
         self.hands = open(os.path.join(folder, 'hands'), 'w', buffering=1)
         self.lines, self.seen = [], 0
         self.start_laptop()
@@ -85,6 +87,7 @@ class Rig:
     def start_laptop(self):
         self.laptop = subprocess.Popen([sys.executable, '-I', os.path.join(HERE, 'bench.py'), self.cable.link, os.path.join(self.folder, 'logs')],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.started.append(self.laptop)
         threading.Thread(target=lambda out: self.lines.extend(iter(out.readline, '')), args=[self.laptop.stdout], daemon=True).start()
 
     def type(self, line):
@@ -280,4 +283,5 @@ if __name__ == '__main__':
         threads = [threading.Thread(target=run, args=[scenario]) for scenario in (broken_link, calibration)]
         [thread.start() for thread in threads]
         [thread.join() for thread in threads]
+        [process.kill() for process in Rig.started if process.poll() is None]
     sys.exit(1 if failures else 0)
