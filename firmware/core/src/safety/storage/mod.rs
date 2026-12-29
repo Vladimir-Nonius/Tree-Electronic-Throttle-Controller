@@ -137,21 +137,14 @@ impl Storage {
     /// Прочитать память. Действует та область, в которой оглавление новее (STOR-15). Оглавления нет нигде: память чистая
     /// или чужая, паспортов в ней нет.
     pub fn read(memory: &impl Memory) -> Self {
-        let [first, second] = [Area::First, Area::Second].map(|area| Contained::contents_numbers(memory, area));
-        let likely = if second.whole > first.whole { Area::Second } else { Area::First };
-        let mut contained = Contained::read(memory, likely);
-        // Недописанное оглавление могло прочитаться при выборе и не прочитаться вместе с данными. Тогда действует вторая
-        // область. Без этой строки память показалась бы чистой, и исправную область стёрли бы.
-        if contained.contents_number() < first.whole.min(second.whole) {
-            contained = Contained::read(memory, likely.other());
-        }
-        if contained.contents.is_none() {
-            contained.forget_records();
-        }
-        let rival = match contained.area {
-            Area::First => second.visible,
-            Area::Second => first.visible,
+        let [first, second] = [Area::First, Area::Second].map(|area| Contained::find_contents(memory, area));
+        let (area, acting, rival) =
+            if second.number() > first.number() { (Area::Second, second, first) } else { (Area::First, first, second) };
+        let mut contained = match acting.newest {
+            Some(contents) => Contained::read(memory, area, contents),
+            None => Contained::foreign(memory, area),
         };
+        let rival = rival.visible_number;
         contained.notice_number(rival);
         Self {
             rival_contents: if rival <= contained.last_number() { rival } else { 0 },
@@ -238,13 +231,12 @@ impl Storage {
     }
 
     fn copy_everything(&self, memory: &mut impl Memory, to: &mut Contained) -> bool {
-        let (throttle, grip) = (self.usable_throttle(), self.usable_grip());
-        if let Some(profile) = throttle
+        if let Some(profile) = &self.contained.throttle
             && !to.append(memory, Kind::Throttle, |data| layout::write_throttle(data, &profile.value))
         {
             return false;
         }
-        if let Some(profile) = grip
+        if let Some(profile) = &self.contained.grip
             && !to.append(memory, Kind::Grip, |data| layout::write_grip(data, &profile.value))
         {
             return false;
@@ -363,14 +355,14 @@ impl Storage {
         };
         if self.contained.contents.as_ref().is_none_or(outdated) {
             Some(Item::Contents)
-        } else if self.new_throttle.is_some() || self.usable_throttle().is_some_and(|profile| !profile.whole()) {
+        } else if self.new_throttle.is_some() || self.contained.throttle.is_some_and(|profile| !profile.whole()) {
             Some(Item::Throttle)
-        } else if self.new_grip.is_some() || self.usable_grip().is_some_and(|profile| !profile.whole()) {
+        } else if self.new_grip.is_some() || self.contained.grip.is_some_and(|profile| !profile.whole()) {
             Some(Item::Grip)
         } else {
             let no_baseline = match &self.contained.baseline {
                 Some(baseline) => !baseline.whole(),
-                None => self.usable_throttle().is_some(),
+                None => self.contained.throttle.is_some(),
             };
             no_baseline.then_some(Item::Baseline)
         }
@@ -396,15 +388,15 @@ impl Storage {
                 contained.begin(Kind::Contents, |data| contents.write(data))
             }
             Item::Throttle => {
-                let profile = self.new_throttle.or(self.usable_throttle().map(|stored| stored.value))?;
+                let profile = self.new_throttle.or(self.contained.throttle.map(|stored| stored.value))?;
                 contained.begin(Kind::Throttle, |data| layout::write_throttle(data, &profile))
             }
             Item::Grip => {
-                let profile = self.new_grip.or(self.usable_grip().map(|stored| stored.value))?;
+                let profile = self.new_grip.or(self.contained.grip.map(|stored| stored.value))?;
                 contained.begin(Kind::Grip, |data| layout::write_grip(data, &profile))
             }
             Item::Baseline => {
-                let profile = contained.baseline.as_ref().or(self.usable_throttle())?.value;
+                let profile = contained.baseline.or(contained.throttle)?.value;
                 contained.begin(Kind::Baseline, |data| layout::write_throttle(data, &profile))
             }
             Item::Fault { row, ignition_number, .. } => {
@@ -448,15 +440,6 @@ impl Storage {
 
     // ------------------------------------------------------------ общие вопросы
 
-    /// Физический паспорт, если он не старше того, который назвало оглавление.
-    fn usable_throttle(&self) -> Option<&Stored<ThrottleProfile>> {
-        usable(&self.contained.throttle, named(&self.contained).throttle_number)
-    }
-
-    fn usable_grip(&self) -> Option<&Stored<GripProfile>> {
-        usable(&self.contained.grip, named(&self.contained).grip_number)
-    }
-
     /// Каким должно быть оглавление этой области. Паспорт называют, только когда целы обе его копии: недописанный мог бы
     /// завтра не прочитаться, и его приняли бы за повреждённый. Потерянный паспорт остаётся названным.
     fn contents_for(&self, contained: &Contained) -> Contents {
@@ -473,18 +456,13 @@ impl Storage {
     /// Сколько кусков займёт всё, чего не хватает: каждый вид записи не больше одного раза и ещё одно оглавление.
     fn room_for_missing(&self) -> usize {
         let kinds = [
-            (self.usable_throttle().is_some_and(|profile| !profile.whole()), Kind::Throttle),
-            (self.usable_grip().is_some_and(|profile| !profile.whole()), Kind::Grip),
+            (self.contained.throttle.is_some_and(|profile| !profile.whole()), Kind::Throttle),
+            (self.contained.grip.is_some_and(|profile| !profile.whole()), Kind::Grip),
             (self.contained.baseline.is_none_or(|baseline| !baseline.whole()), Kind::Baseline),
             (true, Kind::Contents),
         ];
         kinds.into_iter().filter(|(missing, _)| *missing).fold(0, |sum, (_, kind)| sum.saturating_add(kind.pieces()))
     }
-}
-
-/// Паспорт, если он не старше названного оглавлением. Старше: названный повреждён, а этот от прежней калибровки.
-fn usable<T>(stored: &Option<Stored<T>>, named_number: u32) -> Option<&Stored<T>> {
-    stored.as_ref().filter(|stored| stored.number >= named_number)
 }
 
 /// Что назвало последнее оглавление.
@@ -495,7 +473,7 @@ fn named(contained: &Contained) -> Contents {
 /// Какой физический паспорт действует и в каком он состоянии: таблица главы «Запуск процессора» (STOR-02, STOR-03).
 fn throttle_in_use(contained: &Contained) -> InUse<ThrottleProfile> {
     let named_number = named(contained).throttle_number;
-    match (usable(&contained.throttle, named_number), &contained.baseline) {
+    match (&contained.throttle, &contained.baseline) {
         (Some(stored), _) => InUse { profile: stored.value, status: status_of(stored) },
         (None, Some(baseline)) if named_number > 0 => InUse { profile: baseline.value, status: ProfileStatus::BothCopiesDamaged },
         (None, _) => InUse { profile: NO_THROTTLE_PROFILE, status: ProfileStatus::Missing },
@@ -504,7 +482,7 @@ fn throttle_in_use(contained: &Contained) -> InUse<ThrottleProfile> {
 
 fn grip_in_use(contained: &Contained) -> InUse<Option<GripProfile>> {
     let named_number = named(contained).grip_number;
-    match usable(&contained.grip, named_number) {
+    match &contained.grip {
         Some(stored) => InUse { profile: Some(stored.value), status: status_of(stored) },
         None if named_number > 0 => InUse { profile: None, status: ProfileStatus::BothCopiesDamaged },
         None => InUse { profile: None, status: ProfileStatus::Missing },

@@ -832,6 +832,101 @@ fn saved_profile_beats_every_torn_one() {
     }
 }
 
+/// STOR-22. Нашёл испытатель, находка 3. Калибровку оборвали на последнем куске первой копии. Человек видел, что она не
+/// сохранена, и ездит дальше: каждое новое оглавление называет прежний паспорт. Через двадцать поездок недописанный паспорт
+/// прочитался. Действует по-прежнему тот, который назвало оглавление.
+#[test]
+fn rejected_profile_never_comes_back() {
+    for (kind, last_piece) in [(Kind::Throttle, 36), (Kind::Grip, 3)] {
+        let mut chip = calibrated_chip();
+        let mut unit = Unit::key_on(&mut chip);
+        unit.save(&mut chip);
+        (unit.outputs.new_throttle_profile, unit.outputs.new_grip_profile) =
+            if kind == Kind::Throttle { (Some(throttle(2)), None) } else { (None, Some(grip(2))) };
+        chip.power_on(Some(last_piece));
+        assert_eq!(unit.save(&mut chip), None);
+        let piece = chip.pieces[1].iter().rposition(|piece| *piece != BLANK).unwrap();
+        let whole = unit.storage.writing.unwrap().1.last_piece_of_first_copy();
+        chip.shaky.clear();
+        chip.power_on(None);
+        for ride in 0..20 {
+            // пока его не отвергло новое оглавление, прочитаться он ещё мог бы, поэтому сейчас он не читается
+            chip.pieces[1][piece] = [0; PIECE_BYTES];
+            Unit::key_on(&mut chip).save(&mut chip);
+            chip.pieces[1][piece] = whole;
+            let unit = Unit::reset(&chip);
+            assert_eq!((unit.throttle_id(), unit.grip_id()), (Some(1), Some(1)), "{kind:?} {ride}");
+            let statuses = [unit.storage.throttle_profile_status(), unit.storage.grip_profile_status()];
+            assert_eq!(statuses, [ProfileStatus::Ok; 2], "{kind:?} {ride}");
+        }
+    }
+}
+
+/// Память, в которой один кусок в первый раз не читается, а потом читается.
+struct ReadsLater<'a> {
+    chip: &'a Chip,
+    place: Place,
+    asked: Cell<bool>,
+}
+
+impl Memory for ReadsLater<'_> {
+    fn read(&self, area: Area, piece: usize) -> Option<Piece> {
+        let first_time = (index(area), piece) == self.place && !self.asked.replace(true);
+        if first_time { None } else { self.chip.read(area, piece) }
+    }
+
+    fn write(&mut self, _: Area, _: usize, _: Piece) -> bool {
+        unreachable!("здесь только читают")
+    }
+
+    fn erase(&mut self, _: Area) {
+        unreachable!("здесь только читают")
+    }
+}
+
+/// Оглавление читают один раз. Недописанное не прочиталось, когда его искали, и прочиталось, когда дошла очередь до данных.
+/// Паспорта и оглавление обязаны быть из одного чтения: прежнее оглавление и паспорт, который оно назвало.
+#[test]
+fn contents_are_read_only_once() {
+    let mut chip = calibrated_chip();
+    let contained = Storage::read(&chip).contained;
+    let (before, next) = (contained.contents_number(), contained.last_number() + 1);
+    let mut unit = Unit::key_on(&mut chip);
+    chip.power_on(Some(4)); // дописана только первая копия оглавления
+    assert_eq!(unit.save(&mut chip), None);
+    chip.shaky.clear();
+    let place = *chip.last_record(1, Kind::Contents)[0].last().unwrap();
+    let later = ReadsLater { chip: &chip, place, asked: Cell::new(false) };
+    let storage = Storage::read(&later);
+    assert!(later.asked.get());
+    assert_eq!((storage.contained.contents_number(), storage.ignition_number()), (before, 1));
+    // при следующем запуске оно читается сразу
+    let storage = Storage::read(&chip);
+    assert_eq!((storage.contained.contents_number(), storage.ignition_number()), (next, 2));
+}
+
+/// Нашёл испытатель, находка 2. Две записи получили один номер. Копии складывают по месту, а не по номеру, и действует та
+/// запись, которая лежит дальше: обычная копия одной и инвертированная другой целого паспорта не составляют.
+#[test]
+fn copies_are_matched_by_place_not_by_number() {
+    let mut chip = calibrated_chip();
+    let number = Storage::read(&chip).contained.last_number() + 1;
+    let end = chip.pieces[1].iter().rposition(|piece| *piece != BLANK).unwrap() + 1;
+    let record = |id| Record::new(Kind::Throttle, number, |to| layout::write_throttle(to, &throttle(id)));
+    // от калибровки 2 осталась первая копия, а калибровка 3 с тем же номером записана целиком
+    let pieces = (0..36).map(|index| record(2).piece(index).unwrap()).chain((0..72).map(|index| record(3).piece(index).unwrap()));
+    for (offset, piece) in pieces.enumerate() {
+        chip.pieces[1][end + offset] = piece;
+    }
+    let state = |chip: &Chip| {
+        let unit = Unit::reset(chip);
+        (unit.throttle_id(), unit.storage.throttle_profile_status())
+    };
+    assert_eq!(state(&chip), (Some(3), ProfileStatus::Ok));
+    chip.pieces[1][end + 36 + 5] = [0; PIECE_BYTES];
+    assert_eq!(state(&chip), (Some(3), ProfileStatus::OneCopyDamaged));
+}
+
 /// STOR-09. Питание пропало на последнем куске первой копии нового паспорта. Сегодня этот кусок читается, а завтра нет. Когда
 /// бы питание ни пропало ещё раз, действует новый паспорт или прежний. Повреждённым его не считают: повреждения не было.
 #[test]
