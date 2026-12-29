@@ -6,7 +6,7 @@
 2. Поля структур, которые переходят между функциями, есть в реестре. Точка стоит на месте подчёркивания: position.main_pct это position_main_pct.
 3. Таблица неисправностей: каждая графа и имя каждого кода как в faults.ru.md.
 4. В условиях неисправностей нет общей ветки «_ =>»: неисправность без условия программа не соберёт.
-5. Каждое число limits.rs программа использует. Исключение: числа, которых ждёт ещё не написанная часть, список ZHDUT_CHISLA.
+5. Каждое число limits.rs использует ядро или программа платы. Исключение: числа, которых ждёт ещё не написанная часть, список ZHDUT_CHISLA.
 6. Каждая функция читает всё, что архитектура записала в её вход, и ничего больше. Исключение: скобки в таблице архитектуры.
 7. Каждая функция отдаёт всё, что архитектура записала в её выход, и ничего больше. Из прошлого цикла приходит то, что вычисляют позже.
 8. Каждый сигнал реестра есть в программе.
@@ -128,16 +128,20 @@ if len(usloviya) != 9:
 
 # 5. числа, которыми никто не пользуется
 ZHDUT_CHISLA = {
-    'слой платы': 'ADC_REFERENCE_V SENSOR_DIVIDER PWM_FREQUENCY_HZ CYCLE_BUDGET_MS '
-                  'CYCLE_JITTER_MAX_US CLOCK_TOLERANCE_PCT PROGRAM_CHECK_TIME_S RESET_WINDOW_S WATCHDOG_TIMEOUT_MS '
-                  'USB_QUEUE_FRAMES',
+    'измеряют на стенде': 'CYCLE_BUDGET_MS CYCLE_JITTER_MAX_US',
+    'новая плата': 'CLOCK_TOLERANCE_PCT',
     'обмен по CAN': 'CAN_PERIOD_MS',
 }
 zhdut = {n for s in ZHDUT_CHISLA.values() for n in s.split()}
+PLATY = os.path.join(TUT, '..', 'firmware')
+plata = '\n'.join(open(os.path.join(d, f), encoding='utf-8').read() for p in os.listdir(PLATY) if p.startswith('board-')
+                  for d, _, ff in os.walk(os.path.join(PLATY, p, 'src')) for f in ff if f.endswith('.rs'))
+if 'ControlCycle' not in plata:
+    beda.append('программа платы не прочиталась, проверка сломана')
 fayly = [os.path.relpath(os.path.join(d, f), KOD) for d, _, ff in os.walk(KOD) for f in ff if f.endswith('.rs') and f not in ('model_tests.rs', 'tests.rs') and 'model_tests' not in d]
 vse = '\n'.join(kod(f) for f in fayly)
 for n, _, _ in konstanty:
-    raz = len(re.findall(r'\b' + n + r'\b', vse))
+    raz = len(re.findall(r'\b' + n + r'\b', vse)) + len(re.findall(r'\b' + n + r'\b', plata))
     if raz == 1 and n not in zhdut:
         beda.append(f'limits.rs: {n} никто не использует')
     if raz > 1 and n in zhdut:

@@ -11,6 +11,9 @@ shag "формат ядра"                       v firmware/core cargo fmt --c
 shag "формат стенда"                     v firmware/bench cargo fmt --check
 shag "ядро без замечаний"                v firmware/core cargo clippy -q --release --locked --all-targets -- -D warnings
 shag "стенд собирается без замечаний"    v firmware/bench cargo clippy -q --release --locked -- -D warnings
+shag "формат платы"                      v firmware/board-f411 cargo fmt --check
+shag "плата собирается без замечаний"    v firmware/board-f411 cargo clippy -q --release --locked -- -D warnings
+shag "плата: стека хватает, программа поместилась" v firmware/board-f411 ./flash.sh -n
 shag "проверки и живая сессия такт в такт" v firmware/core cargo test -q --release --locked
 
 # что лежит в git, вместе с тем, что вот-вот туда ляжет

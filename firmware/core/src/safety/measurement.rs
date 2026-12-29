@@ -87,7 +87,7 @@ impl Measurement {
             grip_supply_1_v: inputs.grip_supply_1_v,
             grip_supply_2_v: inputs.grip_supply_2_v,
             supply_v: inputs.supply_v,
-            supply_valid: (SUPPLY_VALID_MIN_V..=SUPPLY_VALID_MAX_V).contains(&inputs.supply_v), // MEAS-26
+            supply_valid: supply_valid(inputs.supply_v),
             bridge_status: inputs.bridge_status,
             engine_rpm: inputs.engine_rpm,
             engine_rpm_valid,
@@ -227,6 +227,11 @@ impl SupplyCorrections {
         self.grip_1 = supply_correction(inputs.grip_supply_1_v, self.grip_1);
         self.grip_2 = supply_correction(inputs.grip_supply_2_v, self.grip_2);
     }
+}
+
+/// Измеренному напряжению сети можно верить (MEAS-26).
+pub fn supply_valid(supply_v: f32) -> bool {
+    (SUPPLY_VALID_MIN_V..=SUPPLY_VALID_MAX_V).contains(&supply_v)
 }
 
 /// Питание датчика в пределах (MEAS-17, коды 14 и 24).
@@ -1049,6 +1054,9 @@ mod tests {
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
             reset_count: 0,
+            cycle_late_count: 0,
+            self_test_status: crate::safety::SelfTestStatus::Ok,
+            monitor_question: 0,
         }
     }
 

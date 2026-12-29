@@ -68,7 +68,10 @@ columns!(CYCLE, write_cycle(facts: &Facts, comm_status: CommStatus), "C" {
     "computer_request_pct": f32 = or_not_number(facts.inputs.computer_request_pct);
     "throttle_profile_status": u8 ["исправен|повреждена одна копия|повреждены обе копии|паспорта нет"] = facts.inputs.throttle_profile_status as u8;
     "grip_profile_status": u8 ["исправен|повреждена одна копия|повреждены обе копии|паспорта нет"] = facts.inputs.grip_profile_status as u8;
-    "reset_count": u32 = facts.inputs.reset_count;
+    "reset_count": u8 = facts.inputs.reset_count;
+    "cycle_late_count": u16 = facts.inputs.cycle_late_count;
+    "self_test_status": u8 ["исправна|программа повреждена"] = facts.inputs.self_test_status as u8;
+    "monitor_question": u8 = facts.inputs.monitor_question;
     "comm_status.usb_lost": u8 ["нет|да"] = u8::from(comm_status.usb_lost);
     "mode": u8 ["отключено|стартовая проверка|штатный режим|принудительное закрытие|закрытие без обратной связи|калибровка заслонки|калибровка ручки газа"] = facts.outputs.mode as u8;
     "calibration_status.step": u8 = facts.outputs.calibration_status.step();

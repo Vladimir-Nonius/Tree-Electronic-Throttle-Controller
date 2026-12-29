@@ -28,7 +28,7 @@ use super::limits::*;
 use super::retained::{Reader, Writer};
 use super::{
     CalibrationStatus, ControlOutput, GripProfile, Measured, Mode, Previous, ProfileStatus, Rejection, Setpoint, StartKind,
-    ThrottleProfile, flow_mark,
+    ThrottleProfile, extremes, flow_mark, supply_in_use,
 };
 use calibration_checks::CalibrationStep;
 use grip_calibration::GripCalibration;
@@ -172,7 +172,7 @@ impl Control {
         let velocity_pct_s = measured.position.pct.map_or(0.0, |position_pct| self.velocity.step(position_pct));
         let setpoints = self.setpoints.get_or_insert_with(|| History::filled(setpoint_pct));
         setpoints.push(setpoint_pct);
-        let supply_v = if measured.supply_valid { measured.supply_v } else { SUPPLY_DEFAULT_V };
+        let supply_v = supply_in_use(measured.supply_v, measured.supply_valid);
         // без паспорта D и R неизвестны, но и напряжения никто не требует
         let known_profile = self.controller.is_some().then_some(measured.throttle_profile);
         let (motor_voltage_min_v, motor_voltage_max_v) =
@@ -387,7 +387,7 @@ impl<const SIZE: usize> History<SIZE> {
     }
 
     fn highest(&self) -> f32 {
-        self.0.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+        extremes(&self.0).1
     }
 
     fn mean(&self) -> f32 {

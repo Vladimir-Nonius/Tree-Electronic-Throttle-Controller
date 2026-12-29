@@ -133,6 +133,8 @@ pub const RESET_WINDOW_S: u32 = 10;
 pub const CYCLE_JITTER_MAX_US: u32 = 20;
 /// мс: наибольшее время вычислений в цикле.
 pub const CYCLE_BUDGET_MS: f32 = 0.5;
+/// мс: сколько времени KEY должна быть нажата, а перед этим отпущена. Короче бывает дребезг.
+pub const KEY_PRESS_MS: u32 = 20;
 /// мс: срок, после которого watchdog сбрасывает процессор.
 pub const WATCHDOG_TIMEOUT_MS: u32 = 10;
 /// %: допуск частоты процессора.
@@ -419,15 +421,15 @@ pub const GRIP_OPEN_MATCH_PCT: f32 = 2.0;
 
 /// кадры: сколько их ждёт передачи компьютеру.
 pub const USB_QUEUE_FRAMES: usize = 128;
+/// отсчёты: сколько раз за цикл аппаратура опрашивает каждый датчик.
+pub const SAMPLES_PER_CYCLE: usize = 32;
 /// Гц: частота ШИМ моста на стенде.
 pub const PWM_FREQUENCY_HZ: u32 = 1000;
 /// А: предел тока мотора.
 pub const CURRENT_LIMIT_A: f32 = 5.0;
 /// Ом: сопротивление цепи мотора, если плата его не измеряет.
 pub const MOTOR_RESISTANCE_DEFAULT_OHM: f32 = 3.5;
-/// В: напряжение сети, если его не измеряют.
+/// В: напряжение сети, если измерение недостоверно.
 pub const SUPPLY_DEFAULT_V: f32 = 12.0;
-/// отношение: делитель датчика.
-pub const SENSOR_DIVIDER: f32 = 0.664;
-/// В: опорное напряжение АЦП.
-pub const ADC_REFERENCE_V: f32 = 3.3;
+/// В: напряжение аккумулятора стенда, стенд его не измеряет.
+pub const BENCH_SUPPLY_V: f32 = 13.1;

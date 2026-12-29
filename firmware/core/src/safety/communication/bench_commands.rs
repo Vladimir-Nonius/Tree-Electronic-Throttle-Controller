@@ -24,13 +24,15 @@ pub struct BenchCommands {
     motion: ComputerMotion,
     /// Команда, которая ждёт ближайшего цикла.
     human_command: HumanCommand,
-    /// После «стоп» компьютер не слушают, пока человек не нажмёт KEY (IND-15).
-    stopped: bool,
+    /// Кнопка KEY включает зажигание, «стоп» выключает. Пока оно выключено, компьютер может только читать (IND-15).
+    ignition_on: bool,
+    program_must_stop: bool,
 }
 
 impl BenchCommands {
-    pub const fn new() -> Self {
-        Self { motion: ComputerMotion::new(), human_command: HumanCommand::None, stopped: false }
+    /// `ignition_on`: поездка продолжается после сброса.
+    pub const fn new(ignition_on: bool) -> Self {
+        Self { motion: ComputerMotion::new(), human_command: HumanCommand::None, ignition_on, program_must_stop: false }
     }
 
     /// Пришёл кадр от компьютера. `mode`: режим прошлого цикла. Незнакомое пропускают.
@@ -38,13 +40,14 @@ impl BenchCommands {
         let (sign, data) = frame.split()?;
         let mut data = Reader::new(data);
         match sign {
-            MOTION if !self.stopped => self.motion.receive(data.u32()?, core::iter::from_fn(|| data.f32()), mode),
+            MOTION if self.ignition_on => self.motion.receive(data.u32()?, core::iter::from_fn(|| data.f32()), mode),
             COMMAND => match data.u8()? {
                 1 => self.stop(),
                 2 => self.calibrate(HumanCommand::CalibrateThrottle),
                 3 => self.calibrate(HumanCommand::CalibrateGrip),
                 4 => return Some(ReadRequest::Everything),
                 5 => return Some(ReadRequest::FaultLog),
+                6 => self.program_must_stop = true,
                 _ => {}
             },
             _ => {}
@@ -58,19 +61,28 @@ impl BenchCommands {
             self.stop();
             return StartKind::None;
         }
-        self.stopped = false;
+        self.ignition_on = true;
         StartKind::Ignition
     }
 
     fn stop(&mut self) {
         self.motion.stop();
-        (self.human_command, self.stopped) = (HumanCommand::Stop, true);
+        (self.human_command, self.ignition_on) = (HumanCommand::Stop, false);
     }
 
     fn calibrate(&mut self, command: HumanCommand) {
-        if !self.stopped {
+        if self.ignition_on {
             self.human_command = command;
         }
+    }
+
+    pub fn ignition_on(&self) -> bool {
+        self.ignition_on
+    }
+
+    /// Компьютер попросил остановить программу, чтобы проверить watchdog.
+    pub fn program_must_stop(&self) -> bool {
+        self.program_must_stop
     }
 
     /// Команда для этого цикла: она действует один цикл.
@@ -81,12 +93,6 @@ impl BenchCommands {
     /// Положение, которое просит компьютер в этом цикле.
     pub fn computer_request_pct(&mut self, mode: Mode) -> Option<f32> {
         self.motion.next(mode)
-    }
-}
-
-impl Default for BenchCommands {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -110,7 +116,15 @@ mod tests {
     #[test]
     fn after_stop_only_key_starts() {
         for by_key in [false, true] {
-            let mut commands = BenchCommands::new();
+            let mut commands = BenchCommands::new(false);
+            commands.receive(&motion(0, &[40.0]), Mode::Normal);
+            assert_eq!(
+                (commands.computer_request_pct(Mode::Normal), commands.ignition_on()),
+                (None, false),
+                "KEY ещё не нажимали"
+            );
+            assert_eq!(commands.key_pressed(Mode::Off), StartKind::Ignition);
+            assert!(commands.ignition_on());
             commands.receive(&motion(0, &[10.0, 20.0, 30.0]), Mode::Normal);
             assert_eq!(commands.computer_request_pct(Mode::Normal), Some(10.0));
             if by_key {
@@ -119,6 +133,7 @@ mod tests {
                 commands.receive(&command(1), Mode::Normal);
             }
             assert_eq!((commands.human_command(), commands.human_command()), (HumanCommand::Stop, HumanCommand::None));
+            assert!(!commands.ignition_on());
             for number in [2, 3] {
                 commands.receive(&command(number), Mode::Off);
                 assert_eq!(commands.human_command(), HumanCommand::None);
@@ -139,7 +154,7 @@ mod tests {
     /// Незнакомые и обрезанные кадры ничего не делают.
     #[test]
     fn unknown_frames_do_nothing() {
-        let mut commands = BenchCommands::new();
+        let mut commands = BenchCommands::new(true);
         let short = Frame::new(MOTION, |to| to.u16(0));
         for frame in [command(0), command(77), Frame::new(COMMAND, |_| ()), short, Frame::new(b'?', |to| to.u8(1))] {
             assert_eq!(commands.receive(&frame, Mode::Normal), None);

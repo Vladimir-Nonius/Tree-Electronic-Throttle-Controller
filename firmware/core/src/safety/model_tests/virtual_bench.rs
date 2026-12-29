@@ -71,6 +71,9 @@ fn virtual_bench() {
             CalibrationStatus::None => {}
         }
         board.run(1);
+        if board.bench.program_must_stop() {
+            board.reset(true); // программа остановилась, сработал watchdog
+        }
         while board.computer.queue.front().is_some_and(|frame| to_port.try_send(*frame).is_ok()) {
             board.computer.queue.pop_front();
         }

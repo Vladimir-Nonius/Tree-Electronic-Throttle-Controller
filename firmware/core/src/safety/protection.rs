@@ -16,10 +16,10 @@ use super::faults::{
 };
 use super::limits::*;
 use super::measurement::{differ, sensor_supply_ok};
-use super::retained::{Reader, Writer};
+use super::retained::{Reader, Writer, checksum};
 use super::{
     AxisReading, BridgeStatus, CalibrationStatus, CommStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus,
-    Sensor, Setpoint, StartKind, StopProbeResult, flow_mark,
+    SelfTestStatus, Sensor, Setpoint, StartKind, StopProbeResult, extremes, flow_mark,
 };
 
 /// Время отключения моста, когда настоящее неизвестно: заведомо «долго» (STRT-06).
@@ -58,7 +58,10 @@ pub struct ProtectionInputs<'a> {
     pub measured: &'a Measured<'a>,
     pub setpoint: &'a Setpoint,
     pub control: &'a ControlOutput,
-    pub reset_count: u32,
+    pub reset_count: u8,
+    pub cycle_late_count: u16,
+    pub self_test_status: SelfTestStatus,
+    pub monitor_question: u8,
     /// Из прошлого цикла: индикация и связь работает после защиты.
     pub comm_status: CommStatus,
 }
@@ -71,6 +74,7 @@ pub struct Verdict {
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
     pub rpm_limit_request: bool,
+    pub monitor_answer: Option<u32>,
     pub stop_probe_result: StopProbeResult,
 }
 
@@ -140,6 +144,10 @@ impl Protection {
             fault_codes,
             bridge_off_ms: self.bridge_off_ms,
             rpm_limit_request: rpm_limit_request(reaction_level, inputs.control.mode),
+            monitor_answer: all_marks_present(inputs).then(|| {
+                let marks = [inputs.measured.flow_mark_1, inputs.setpoint.flow_mark_2, inputs.control.flow_mark_3];
+                monitor_answer(inputs.monitor_question, marks)
+            }),
             stop_probe_result: self.stop_probe_result(),
         }
     }
@@ -301,6 +309,16 @@ fn rpm_limit_request(reaction_level: u8, mode: Mode) -> bool {
     reaction_level >= 4 || (reaction_level == 3 && mode == Mode::Off)
 }
 
+/// Ответ аппаратному контролю из вопроса и меток выполнения (CPU-05). Верные метки знает только цикл, в котором выполнены все
+/// функции, поэтому ответить за защиту никто другой не может.
+pub fn monitor_answer(question: u8, marks: [u32; 3]) -> u32 {
+    let mut bytes = [0; 13];
+    let mut to = Writer::new(&mut bytes);
+    to.u8(question);
+    marks.into_iter().for_each(|mark| to.u32(mark));
+    checksum(&bytes)
+}
+
 // ---------------------------------------------------------------- шаг 1: условия строк
 
 /// Помнит недавнее, чтобы ответить, выполнено ли условие строки.
@@ -313,6 +331,7 @@ struct Observer {
     large_swings: AxisSwings,
     retry: BridgeRetry,
     stop_probe: StopProbe,
+    late_cycles: LateCycles,
 }
 
 impl Observer {
@@ -324,6 +343,7 @@ impl Observer {
             large_swings: AxisSwings::new(OSCILLATION_MAX_PCT, OSCILLATION_MAX_COUNT, OSCILLATION_MAX_WINDOW_MS),
             retry: BridgeRetry::new(),
             stop_probe: StopProbe::new(),
+            late_cycles: LateCycles { seen_count: None, late: false },
         }
     }
 
@@ -336,6 +356,7 @@ impl Observer {
         self.small_swings.update(inputs, bridge_drives);
         self.large_swings.update(inputs, bridge_drives);
         self.retry.update(measured.bridge_status, bridge_was_on || measured.start_kind == StartKind::Reset);
+        self.late_cycles.update(inputs.cycle_late_count);
         if follows_setpoint(inputs.control.mode) {
             let disagree_too_open = self.disagree_too_open(&measured.position);
             self.stop_probe.update(&measured.position, disagree_too_open, only_doubtful_sensor_left(latched_codes));
@@ -369,7 +390,7 @@ impl Observer {
             Fault::Motion(fault) => self.motion_condition(fault, inputs),
             Fault::Bridge(fault) => self.bridge_condition(fault, inputs),
             Fault::Start(fault) => start_condition(fault, inputs),
-            Fault::Program(fault) => program_condition(fault, inputs),
+            Fault::Program(fault) => self.program_condition(fault, inputs),
             Fault::Link(fault) => link_condition(fault, inputs),
             Fault::Calibration(fault) => calibration_condition(fault, inputs),
         }
@@ -423,6 +444,18 @@ impl Observer {
         }
     }
 
+    /// Процессор и программа.
+    fn program_condition(&self, fault: ProgramFault, inputs: &ProtectionInputs) -> bool {
+        match fault {
+            ProgramFault::Reset => inputs.measured.start_kind == StartKind::Reset,
+            ProgramFault::TooManyResets => u32::from(inputs.reset_count) > RESET_COUNT_LIMIT,
+            ProgramFault::VoltageNotNumber => !inputs.control.motor_voltage_v.is_finite(),
+            ProgramFault::FlowMarkMissing => !all_marks_present(inputs),
+            ProgramFault::CycleLate => self.late_cycles.late,
+            ProgramFault::ProgramDamaged => inputs.self_test_status == SelfTestStatus::ProgramDamaged,
+        }
+    }
+
     /// Сохраняем последнее задание, повторное включение моста и проверку на упоре. Последним заданием после сброса
     /// заполняем всё окно: так частые сбросы не прячут заклинившую заслонку. Ручка своё положение покажет сама.
     fn save(&self, to: &mut Writer) {
@@ -465,17 +498,6 @@ fn start_condition(fault: StartFault, inputs: &ProtectionInputs) -> bool {
             check.motor_failed || matches!(measured.bridge_status, BridgeStatus::Short | BridgeStatus::Open)
         }
         StartFault::SpringSlow => check.spring_slow,
-    }
-}
-
-/// Процессор и программа.
-fn program_condition(fault: ProgramFault, inputs: &ProtectionInputs) -> bool {
-    match fault {
-        ProgramFault::Reset => inputs.measured.start_kind == StartKind::Reset,
-        ProgramFault::TooManyResets => inputs.reset_count > RESET_COUNT_LIMIT,
-        ProgramFault::VoltageNotNumber => !inputs.control.motor_voltage_v.is_finite(),
-        ProgramFault::FlowMarkMissing => !all_marks_present(inputs),
-        ProgramFault::CycleLate | ProgramFault::ProgramDamaged => false, // слой платы этого ещё не передаёт
     }
 }
 
@@ -522,6 +544,20 @@ fn all_marks_present(inputs: &ProtectionInputs) -> bool {
         && inputs.control.flow_mark_3 == flow_mark(inputs.cycle, 3)
 }
 
+/// Не закончился ли вовремя прошлый цикл: счётчик слоя платы изменился (код 65).
+#[derive(Clone, Copy, Debug)]
+struct LateCycles {
+    /// `None`: счётчика ещё не видели, сравнивать не с чем.
+    seen_count: Option<u16>,
+    late: bool,
+}
+
+impl LateCycles {
+    fn update(&mut self, cycle_late_count: u16) {
+        self.late = self.seen_count.replace(cycle_late_count).is_some_and(|seen| seen != cycle_late_count);
+    }
+}
+
 // ---------------------------------------------------------------- окно отставания
 
 /// Сколько значений в окне: текущее и ещё `lag_window_ms` прошлых.
@@ -530,14 +566,19 @@ const LAG_WINDOW_SIZE: usize = LAG_WINDOW_MS as usize + 1;
 /// Последние значения одной величины (PROT-11).
 #[derive(Debug)]
 struct LagWindow {
-    /// Новое значение стоит первым.
+    /// Кольцо: новое значение встаёт на место самого старого.
     values: [f32; LAG_WINDOW_SIZE],
+    oldest: usize,
     empty: bool,
+    newest: f32,
+    /// Крайние значения окна. Спрашивают их несколько раз за цикл, а ищут один.
+    lowest: f32,
+    highest: f32,
 }
 
 impl LagWindow {
     const fn new() -> Self {
-        Self { values: [0.0; LAG_WINDOW_SIZE], empty: true }
+        Self { values: [0.0; LAG_WINDOW_SIZE], oldest: 0, empty: true, newest: 0.0, lowest: 0.0, highest: 0.0 }
     }
 
     /// Добавить значение, самое старое забыть. Первое значение заполняет всё окно: другого прошлого нет.
@@ -546,22 +587,24 @@ impl LagWindow {
             self.values = [value; LAG_WINDOW_SIZE];
             self.empty = false;
         }
-        self.values.rotate_right(1);
-        if let Some(newest) = self.values.first_mut() {
-            *newest = value;
+        if let Some(oldest) = self.values.get_mut(self.oldest) {
+            *oldest = value;
         }
+        self.oldest = self.oldest.saturating_add(1) % LAG_WINDOW_SIZE;
+        self.newest = value;
+        (self.lowest, self.highest) = extremes(&self.values);
     }
 
     fn newest(&self) -> f32 {
-        self.values.first().copied().unwrap_or(0.0)
+        self.newest
     }
 
     fn highest(&self) -> f32 {
-        self.values.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+        self.highest
     }
 
     fn lowest(&self) -> f32 {
-        self.values.iter().copied().fold(f32::INFINITY, f32::min)
+        self.lowest
     }
 }
 
@@ -607,7 +650,8 @@ impl Swings {
 
     /// Сколько раз направление изменилось за окно.
     fn turns_in(&self, window_ms: u32, cycle: u32) -> usize {
-        self.turns.iter().flatten().filter(|turn| cycle.wrapping_sub(**turn) < window_ms).count()
+        // новые стоят первыми: дошли до старого, дальше все ещё старее
+        self.turns.iter().flatten().take_while(|turn| cycle.wrapping_sub(**turn) < window_ms).count()
     }
 }
 

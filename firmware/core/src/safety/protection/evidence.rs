@@ -165,7 +165,7 @@ fn start_evidence(fault: StartFault, measured: &Measured) -> Evidence {
 
 fn program_evidence(fault: ProgramFault, inputs: &ProtectionInputs) -> Evidence {
     match fault {
-        ProgramFault::TooManyResets => Evidence::new(inputs.reset_count as f32, RESET_COUNT_LIMIT as f32),
+        ProgramFault::TooManyResets => Evidence::new(f32::from(inputs.reset_count), RESET_COUNT_LIMIT as f32),
         ProgramFault::FlowMarkMissing => Evidence::only_detail(function_without_mark(inputs)),
         ProgramFault::Reset | ProgramFault::VoltageNotNumber | ProgramFault::CycleLate | ProgramFault::ProgramDamaged => {
             Evidence::NONE

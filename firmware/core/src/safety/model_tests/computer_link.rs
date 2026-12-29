@@ -123,7 +123,7 @@ fn frozen_computer_gives_code_72() {
     let mut board = Board::ready();
     board.bike.grip = 40.0;
     board.run(300);
-    assert!(board.communication.led_on());
+    assert!(board.bench.led_on());
     board.computer.frozen = true;
     // очередь заполнилась, следующая строка потеряна, защита узнаёт об этом в следующем цикле
     board.run(USB_QUEUE_FRAMES as u32 + USB_TIMEOUT_MS + 1);
@@ -134,9 +134,9 @@ fn frozen_computer_gives_code_72() {
         while !board.bike.last.cycle.is_multiple_of(MORSE_DOT_MS) {
             board.run(1);
         }
-        let on = board.communication.led_on();
+        let on = board.bench.led_on();
         board.run(MORSE_DOT_MS / 2);
-        assert_eq!(board.communication.led_on(), on);
+        assert_eq!(board.bench.led_on(), on);
         board.run(1);
         if on { '#' } else { '_' }
     };
@@ -145,13 +145,13 @@ fn frozen_computer_gives_code_72() {
     assert!((board.bike.throttle - 40.0).abs() < 1.0);
     board.computer.frozen = false;
     board.run(20);
-    assert_eq!((board.bike.codes(), board.communication.led_on()), (vec![], true));
+    assert_eq!((board.bike.codes(), board.bench.led_on()), (vec![], true));
     // порт закрыли: это не неисправность
     board.computer.connected = false;
     board.run(1000);
     assert_eq!(board.bike.codes(), Vec::<u8>::new());
     board.press_key();
-    assert!(!board.communication.led_on());
+    assert!(!board.bench.led_on());
 }
 
 /// IND-09, IND-10, IND-16. Новая плата и человек за компьютером: код 51 с числом, калибровка по шагам, причина отказа с числом

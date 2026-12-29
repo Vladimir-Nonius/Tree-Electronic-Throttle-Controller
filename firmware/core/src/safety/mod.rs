@@ -20,6 +20,7 @@
 //! | `retained` | укладка сохранённого состояния в байты |
 //! | `communication` | что узнают компьютер и человек; вызывает его слой платы после команды мосту |
 //! | `storage` | паспорта и журнал неисправностей контроллера без питания; вызывает его слой платы |
+//! | `board_layer` | правила слоя платы, для которых не нужны выводы и регистры |
 //!
 //! Команду мосту создаёт только защита (PROT-09). Другой файл собрать её не может, это запрещает компилятор:
 //!
@@ -39,6 +40,7 @@
     )
 )]
 
+pub mod board_layer;
 pub mod communication;
 pub mod control;
 pub mod fault_records;
@@ -103,6 +105,14 @@ pub enum ProfileStatus {
     OneCopyDamaged,
     BothCopiesDamaged,
     Missing,
+}
+
+/// Что показала проверка программы. Оперативную память и частоту процессора добавит новая плата.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelfTestStatus {
+    Ok,
+    /// Контрольная сумма программы неверна.
+    ProgramDamaged,
 }
 
 /// Показания одного датчика на двух упорах.
@@ -196,7 +206,12 @@ pub struct Inputs<'a> {
     pub grip_profile: Option<GripProfile>,
     pub throttle_profile_status: ProfileStatus,
     pub grip_profile_status: ProfileStatus,
-    pub reset_count: u32,
+    pub reset_count: u8,
+    /// Сколько циклов с запуска процессора не закончились вовремя. После 65 535 счёт идёт с нуля.
+    pub cycle_late_count: u16,
+    pub self_test_status: SelfTestStatus,
+    /// Номер вопроса аппаратного контроля, 0…15.
+    pub monitor_question: u8,
 }
 
 // ---------------------------------------------------------------- что передают друг другу функции
@@ -298,6 +313,27 @@ impl Measured<'_> {
         };
         self.calibration_allowed().then_some(calibration)
     }
+}
+
+/// Напряжение сети, по которому управление считает вольты, а слой платы долю периода ШИМ (BRD-08).
+fn supply_in_use(supply_v: f32, supply_valid: bool) -> f32 {
+    if supply_valid { supply_v } else { limits::SUPPLY_DEFAULT_V }
+}
+
+/// Наименьшее и наибольшее из значений, не число пропускаем.
+///
+/// Сравнения вместо `f32::min` и `f32::max`: у процессора таких команд нет, на каждое число он вызывал бы функцию.
+fn extremes(values: &[f32]) -> (f32, f32) {
+    let (mut lowest, mut highest) = (f32::INFINITY, f32::NEG_INFINITY);
+    for value in values {
+        if *value < lowest {
+            lowest = *value;
+        }
+        if *value > highest {
+            highest = *value;
+        }
+    }
+    (lowest, highest)
 }
 
 /// Обороты достоверны и равны нулю.
@@ -495,6 +531,8 @@ pub struct Outputs {
     pub setpoint_pct: f32,
     pub reaction_level: u8,
     pub rpm_limit_request: bool,
+    /// Ответ аппаратному контролю. `None`: в этом цикле выполнены не все функции.
+    pub monitor_answer: Option<u32>,
     pub fault_codes: FaultCodes,
     pub bridge_off_ms: u32,
     pub calibration_status: CalibrationStatus,
@@ -504,7 +542,7 @@ pub struct Outputs {
 }
 
 /// Размер сохранённого состояния, байт.
-pub const RETAINED_SIZE: usize = 640;
+pub const RETAINED_SIZE: usize = 277;
 
 /// Четыре функции архитектуры. Пятую, индикацию и связь, слой платы вызывает после команды мосту. Состояние каждой видит
 /// только она сама.
@@ -555,6 +593,9 @@ impl Controller {
             setpoint: &setpoint,
             control: &control,
             reset_count: inputs.reset_count,
+            cycle_late_count: inputs.cycle_late_count,
+            self_test_status: inputs.self_test_status,
+            monitor_question: inputs.monitor_question,
             comm_status: self.previous.comm_status,
         });
         self.previous = Previous {
@@ -575,6 +616,7 @@ impl Controller {
             setpoint_pct: setpoint.setpoint_pct,
             reaction_level: verdict.reaction_level,
             rpm_limit_request: verdict.rpm_limit_request,
+            monitor_answer: verdict.monitor_answer,
             fault_codes: verdict.fault_codes,
             bridge_off_ms: verdict.bridge_off_ms,
             calibration_status: control.calibration_status,

@@ -293,13 +293,13 @@ impl FaultCounter {
 
     /// Сохранить на время сброса (STRT-05).
     pub fn save(&self, to: &mut Writer) {
-        to.u32(self.count);
-        to.u32(self.good_cycles);
+        to.u16(self.count.min(u32::from(u16::MAX)) as u16);
+        to.u8(self.good_cycles as u8); // не больше `fault_decay_cycles`
     }
 
     /// Восстановить после сброса (STRT-05).
     pub fn load(from: &mut Reader) -> Option<Self> {
-        Some(Self { count: from.u32()?, good_cycles: from.u32()? })
+        Some(Self { count: from.u16()?.into(), good_cycles: from.u8()?.into() })
     }
 }
 
@@ -322,7 +322,7 @@ impl FaultCodes {
 
     /// Есть ли в наборе эта неисправность.
     pub fn has(self, fault: Fault) -> bool {
-        FAULT_TABLE.iter().any(|row| row.fault == fault && self.contains(row.code))
+        self.0 != 0 && FAULT_TABLE.iter().any(|row| row.fault == fault && self.contains(row.code))
     }
 
     /// Есть ли код в наборе.
@@ -342,6 +342,9 @@ impl FaultCodes {
 
     /// Наибольший уровень среди строк с этими кодами (PROT-05).
     pub fn highest_level(self) -> u8 {
+        if self.0 == 0 {
+            return 0; // обычная езда: таблицу можно не читать
+        }
         FAULT_TABLE.iter().filter(|row| self.contains(row.code)).map(|row| row.level).max().unwrap_or(0)
     }
 
@@ -402,6 +405,7 @@ mod tests {
         for row in &FAULT_TABLE {
             assert!(row.level <= 4);
             assert!(row.level < 2 || row.latched, "код {}", row.code);
+            assert!(row.allowed_ms < u32::from(u16::MAX), "счётчик кода {} не поместится в сохранённое состояние", row.code);
         }
         let mut codes: Vec<u8> = FAULT_TABLE.iter().map(|row| row.code).collect();
         codes.sort();

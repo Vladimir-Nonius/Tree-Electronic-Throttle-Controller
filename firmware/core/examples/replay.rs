@@ -12,8 +12,8 @@ use std::process::ExitCode;
 
 use tetc_core::safety::communication::frame::FrameReceiver;
 use tetc_core::safety::{
-    BridgeStatus, CommStatus, Controller, GripProfile, HumanCommand, Inputs, Outputs, ProfileStatus, SensorEnds, StartKind,
-    ThrottleProfile,
+    BridgeStatus, CommStatus, Controller, GripProfile, HumanCommand, Inputs, Outputs, ProfileStatus, SelfTestStatus, SensorEnds,
+    StartKind, ThrottleProfile,
 };
 
 #[path = "../tests/recording/mod.rs"]

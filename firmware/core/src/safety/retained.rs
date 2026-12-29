@@ -4,44 +4,55 @@
 
 /// Пишет числа в готовый массив байтов. Лишние байты отбрасывает: размер проверяет тест.
 pub struct Writer<'a> {
-    free: core::slice::IterMut<'a, u8>,
+    free: &'a mut [u8],
 }
 
 impl<'a> Writer<'a> {
     pub fn new(bytes: &'a mut [u8]) -> Self {
-        Self { free: bytes.iter_mut() }
+        Self { free: bytes }
+    }
+
+    /// Одно число. Его длина известна компилятору, поэтому запись занимает несколько команд: чисел за цикл больше двухсот.
+    #[inline]
+    fn number<const SIZE: usize>(&mut self, value: [u8; SIZE]) {
+        self.free = match core::mem::take(&mut self.free).split_first_chunk_mut() {
+            Some((place, rest)) => {
+                *place = value;
+                rest
+            }
+            None => &mut [],
+        };
     }
 
     pub fn bytes(&mut self, values: &[u8]) {
-        for value in values {
-            if let Some(slot) = self.free.next() {
-                *slot = *value;
-            }
-        }
+        let count = values.len().min(self.free.len());
+        let (place, rest) = core::mem::take(&mut self.free).split_at_mut(count);
+        place.copy_from_slice(values.get(..count).unwrap_or(&[]));
+        self.free = rest;
     }
 
     pub fn bool(&mut self, value: bool) {
-        self.bytes(&[u8::from(value)]);
+        self.number([u8::from(value)]);
     }
 
     pub fn u8(&mut self, value: u8) {
-        self.bytes(&[value]);
+        self.number([value]);
     }
 
     pub fn u16(&mut self, value: u16) {
-        self.bytes(&value.to_le_bytes());
+        self.number(value.to_le_bytes());
     }
 
     pub fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes());
+        self.number(value.to_le_bytes());
     }
 
     pub fn u128(&mut self, value: u128) {
-        self.bytes(&value.to_le_bytes());
+        self.number(value.to_le_bytes());
     }
 
     pub fn f32(&mut self, value: f32) {
-        self.bytes(&value.to_le_bytes());
+        self.number(value.to_le_bytes());
     }
 
     /// Число, которого может не быть: признак и само число.

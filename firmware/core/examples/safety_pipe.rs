@@ -24,8 +24,8 @@ use std::io::{BufRead, Write};
 use std::str::{FromStr, SplitWhitespace};
 
 use tetc_core::safety::{
-    BridgeStatus, CalibrationStatus, Controller, GripProfile, HumanCommand, Inputs, Mode, Outputs, ProfileStatus, SensorEnds,
-    StartKind, ThrottleProfile,
+    BridgeStatus, CalibrationStatus, Controller, GripProfile, HumanCommand, Inputs, Mode, Outputs, ProfileStatus, SelfTestStatus,
+    SensorEnds, StartKind, ThrottleProfile,
 };
 
 #[path = "../tests/live_profile/mod.rs"]
@@ -122,7 +122,10 @@ fn parse_inputs<'a>(fields: &mut SplitWhitespace, throttle_profile: &'a mut Thro
         grip_profile: grip_profile(text(fields, "g_profile")?)?,
         throttle_profile_status: profile_status(text(fields, "throttle_profile_status")?)?,
         grip_profile_status: profile_status(text(fields, "grip_profile_status")?)?,
-        reset_count: whole(fields, "reset_count")?,
+        reset_count: whole(fields, "reset_count")? as u8,
+        cycle_late_count: 0,
+        self_test_status: SelfTestStatus::Ok,
+        monitor_question: 0,
     })
 }
 

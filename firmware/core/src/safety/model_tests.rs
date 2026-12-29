@@ -85,8 +85,6 @@ struct Bike {
     pulls_open: bool,
     bridge_was_on: bool,
     inputs: Inputs<'static>,
-    /// Входы последнего цикла: события из `inputs` к этому времени уже убраны.
-    used_inputs: Inputs<'static>,
     last: Outputs,
 }
 
@@ -115,6 +113,9 @@ impl Bike {
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
             reset_count: 0,
+            cycle_late_count: 0,
+            self_test_status: SelfTestStatus::Ok,
+            monitor_question: 0,
         };
         let mut bike = Self {
             controller: Controller::new(None),
@@ -138,7 +139,6 @@ impl Bike {
             pulls_open: false,
             bridge_was_on: false,
             inputs,
-            used_inputs: inputs,
             last: Controller::new(None).step(&inputs),
         };
         bike.run(5);
@@ -208,10 +208,20 @@ impl Bike {
     }
 
     fn tick(&mut self) {
+        self.before_cycle();
+        let outputs = self.controller.step(&self.inputs);
+        self.after_cycle(outputs);
+    }
+
+    /// Прошла миллисекунда: датчики показывают новое.
+    fn before_cycle(&mut self) {
         self.time_ms += 1;
         self.read_sensors();
-        self.used_inputs = self.inputs;
-        self.last = self.controller.step(&self.inputs);
+    }
+
+    /// Контроллер решил: проверить решение и подвинуть заслонку.
+    fn after_cycle(&mut self, outputs: Outputs) {
+        self.last = outputs;
         self.check_always();
         let is_on = self.last.bridge_command.is_on();
         if is_on && !self.bridge_was_on && self.last.bridge_command.restart() {
@@ -872,14 +882,14 @@ fn jam_is_found_through_resets() {
     assert_eq!(bike.last.reaction_level, 4);
 }
 
-/// Состояние помещается в свой размер, а повреждённое не используется: контроллер остаётся прежним.
+/// Состояние занимает ровно свой размер, а повреждённое не используется: контроллер остаётся прежним.
 #[test]
 fn retained_state_is_checked() {
     let bike = Bike::riding_at(40.0);
-    let mut room = [0; RETAINED_SIZE - 4];
+    let mut room = [0; 2 * RETAINED_SIZE];
     let mut to = Writer::new(&mut room);
     bike.controller.save(&mut to);
-    assert!(to.free_bytes() > 0);
+    assert_eq!(2 * RETAINED_SIZE - to.free_bytes() + 4, RETAINED_SIZE, "ни лишнего, ни обрезанного");
 
     let mut state = bike.controller.retained();
     assert!(Controller::new(None).restore(&state).is_some());
@@ -948,6 +958,9 @@ fn protection_with(bike: &mut Bike, setpoint_pct: f32, change: impl Fn(&mut Cont
         setpoint: &setpoint,
         control: &control,
         reset_count: 0,
+        cycle_late_count: 0,
+        self_test_status: SelfTestStatus::Ok,
+        monitor_question: 0,
         comm_status: CommStatus::default(),
     };
     bike.controller.protection.step(&inputs)

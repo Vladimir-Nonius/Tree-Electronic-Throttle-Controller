@@ -261,6 +261,9 @@ fn idle() -> Outputs {
         grip_profile_status: blank.grip_profile_status(),
         computer_request_pct: None,
         reset_count: 0,
+        cycle_late_count: 0,
+        self_test_status: SelfTestStatus::Ok,
+        monitor_question: 0,
     };
     let outputs = Controller::new(None).step(&inputs);
     assert!(outputs.mode == Mode::Off && !outputs.bridge_command.is_on());

@@ -516,7 +516,7 @@ fn status_of<T>(stored: &Stored<T>) -> ProfileStatus {
 }
 
 /// Паспорта нет. Упоры совпадают, поэтому измерение не верит ни одному датчику, а управление мост не просит.
-const NO_THROTTLE_PROFILE: ThrottleProfile = ThrottleProfile {
+pub const NO_THROTTLE_PROFILE: ThrottleProfile = ThrottleProfile {
     sensor_1: SensorEnds { closed_raw: 0, open_raw: 0 },
     sensor_2: SensorEnds { closed_raw: 0, open_raw: 0 },
     main_sensor: 1,

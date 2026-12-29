@@ -44,9 +44,11 @@ impl Board {
     }
 }
 
-/// Все решения, кроме номера цикла: у повтора он свой.
+/// Все решения, кроме номера цикла и ответа watchdog, который из него вычисляют: у повтора номера свои.
 fn decisions(outputs: &Outputs) -> String {
-    format!("{outputs:?}").split_once(", ").unwrap().1.into()
+    let all = format!("{outputs:?}");
+    let (first, rest) = all.split_once("monitor_answer: ").unwrap();
+    [first.split_once(", ").unwrap().1, rest.split_once(", ").unwrap().1].concat()
 }
 
 /// IND-11. Запись начинается с включения зажигания. Прошлая поездка и прошлые калибровки на повтор не влияют.
@@ -62,8 +64,11 @@ fn replay_from_the_recording_is_exact() {
         board.press_key();
         board.random_ride(5000);
         (board.bike.throttle_sensors, board.bike.grip_sensors, board.bike.jammed) = ([Broken::No; 2], [Broken::No; 2], false);
+        if board.bike.last.mode != Mode::Off {
+            board.press_key();
+        }
         board.computer.cycles.clear();
-        board.key_on();
+        board.press_key();
         let mut expected = vec![board.decisions()];
         // паспорт передают сразу за строкой, в которой включили зажигание
         expected.extend(board.random_ride(4));

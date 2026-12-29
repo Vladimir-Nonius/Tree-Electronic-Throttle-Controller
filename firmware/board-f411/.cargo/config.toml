@@ -1,0 +1,6 @@
+[build]
+target = "thumbv7em-none-eabihf"   # Cortex-M4F
+
+[target.thumbv7em-none-eabihf]
+linker = "flip-link"
+rustflags = ["-C", "link-arg=--nmagic", "-C", "link-arg=-Tlink.x"]

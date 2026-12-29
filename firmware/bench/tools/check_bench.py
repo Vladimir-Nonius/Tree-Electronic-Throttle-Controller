@@ -221,6 +221,12 @@ def broken_link(binary, folder, report):
     report('помехи в кабеле: заслонка получала только верные положения')
     rig.closed_after(rig.now(), 450)
 
+    since = rig.now()
+    rig.type('freeze')
+    rig.wait('код 61')
+    assert {row[1] for row in rig.trace(since)} == {'Normal'}
+    report('программа контроллера остановилась: watchdog сбросил процессор, езда продолжается')
+
     rig.type('log')
     line = rig.wait('в журнале неисправностей контроллера записей')
     assert int(line.split()[-1]) >= 1, line

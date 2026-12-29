@@ -1,7 +1,9 @@
 //! Чтение записи прогона: состав кадров, графы по именам, входы цикла (`docs/communication.ru.md`).
 //!
 //! Этим пользуются проверки связи и повтор записи, `examples/replay.rs`.
-use super::{BridgeStatus, GripProfile, HumanCommand, Inputs, ProfileStatus, SensorEnds, StartKind, ThrottleProfile};
+use super::{
+    BridgeStatus, GripProfile, HumanCommand, Inputs, ProfileStatus, SelfTestStatus, SensorEnds, StartKind, ThrottleProfile,
+};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -138,7 +140,13 @@ pub fn inputs<'a>(row: &Row, throttle_profile: &'a ThrottleProfile, grip_profile
         grip_profile,
         throttle_profile_status: status("throttle_profile_status"),
         grip_profile_status: status("grip_profile_status"),
-        reset_count: row.whole("reset_count") as u32,
+        reset_count: row.whole("reset_count") as u8,
+        cycle_late_count: row.whole("cycle_late_count") as u16,
+        self_test_status: match row.whole("self_test_status") {
+            0 => SelfTestStatus::Ok,
+            _ => SelfTestStatus::ProgramDamaged,
+        },
+        monitor_question: row.whole("monitor_question") as u8,
     }
 }
 

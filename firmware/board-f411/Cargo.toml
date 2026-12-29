@@ -1,0 +1,31 @@
+[package]
+name = "tetc-board-f411"
+version = "0.3.0"
+description = "TETC: слой платы стенда, Black Pill F411 и мост TA6586"
+license = "Apache-2.0"
+edition = "2024"
+
+[[bin]]
+name = "tetc-board-f411"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+embassy-stm32 = { version = "0.6.0", features = ["stm32f411ce", "unstable-pac"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+embassy-usb = "0.6"
+embassy-futures = "0.1.2"
+embassy-sync = "0.8.0"
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+critical-section = "1.2"
+tetc-core = { path = "../core" }
+
+[profile.release]
+opt-level = 2
+debug = 2
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+overflow-checks = true

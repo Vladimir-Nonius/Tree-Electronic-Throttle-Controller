@@ -34,6 +34,10 @@ impl Link for Computer {
         }
         fits
     }
+
+    fn receive(&mut self) -> Option<Frame> {
+        self.commands.pop_front()
+    }
 }
 
 impl Computer {
@@ -64,10 +68,6 @@ impl Computer {
                 Some(other) => self.others.push(other),
             }
         }
-    }
-
-    pub fn next_command(&mut self) -> Option<Frame> {
-        self.commands.pop_front()
     }
 
     pub fn command(&mut self, number: u8) {

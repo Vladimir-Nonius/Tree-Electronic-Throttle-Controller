@@ -25,8 +25,9 @@ HELP = """команды:
   ramp A B     от A к B за 3 с и обратно
   hand         запись живой руки 24.12.2026, 35 с
   log          журнал неисправностей контроллера
+  freeze       остановить программу контроллера: watchdog обязан его сбросить
   help         эти строки"""
-STOP, CALIBRATE_THROTTLE, CALIBRATE_GRIP, EVERYTHING, FAULT_LOG = 1, 2, 3, 4, 5
+STOP, CALIBRATE_THROTTLE, CALIBRATE_GRIP, EVERYTHING, FAULT_LOG, FREEZE = 1, 2, 3, 4, 5, 6
 RESULT_REJECTED = 82  # об этом уже сказал кадр «результат»
 AHEAD, BLOCK = 200, 20  # мс: сколько движения держать на плате вперёд и сколько его в одном кадре
 
@@ -376,6 +377,8 @@ class Bench:
             self.expected = ('калибровка заслонки' if name == 'cal' else 'калибровка ручки газа', time.monotonic())
         elif name == 'log' and not numbers:
             self.command(FAULT_LOG)
+        elif name == 'freeze' and not numbers:
+            self.command(FREEZE)
         else:
             print(HELP, flush=True)
 
