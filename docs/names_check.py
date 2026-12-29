@@ -123,7 +123,8 @@ if len(usloviya) != 9:
 ZHDUT_CHISLA = {
     'слой платы': 'ADC_REFERENCE_V SENSOR_DIVIDER PWM_FREQUENCY_HZ CYCLE_BUDGET_MS '
                   'CYCLE_JITTER_MAX_US CLOCK_TOLERANCE_PCT PROGRAM_CHECK_TIME_S RESET_WINDOW_S WATCHDOG_TIMEOUT_MS',
-    'индикация и связь': 'CAN_PERIOD_MS FAULT_LOG_SIZE MORSE_DOT_MS',
+    'индикация и связь': 'CAN_PERIOD_MS MORSE_DOT_MS',
+    'хранение': 'FAULT_LOG_SIZE STORAGE_AREA_BYTES PROFILE_VERSION',
 }
 zhdut = {n for s in ZHDUT_CHISLA.values() for n in s.split()}
 fayly = [os.path.relpath(os.path.join(d, f), KOD) for d, _, ff in os.walk(KOD) for f in ff if f.endswith('.rs') and f != 'model_tests.rs' and 'model_tests' not in d]
