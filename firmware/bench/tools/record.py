@@ -143,7 +143,9 @@ def summary(path, csv=False):
 
 
 if __name__ == '__main__':
-    paths = [a for a in sys.argv[1:] if not a.startswith('--')]
-    if not paths:
-        sys.exit(__doc__)
+    paths = [a for a in sys.argv[1:] if not a.startswith('-')]
+    asked = bool({'-h', '--help'} & set(sys.argv))
+    if not paths or asked:
+        print(__doc__)
+        sys.exit(0 if asked else 1)
     sys.exit(0 if all([summary(path, '--csv' in sys.argv) for path in paths]) else 1)

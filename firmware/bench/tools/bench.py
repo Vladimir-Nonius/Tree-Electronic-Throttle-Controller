@@ -381,8 +381,9 @@ class Bench:
 
 
 if __name__ == '__main__':
-    if len(sys.argv) > 3 or '--help' in sys.argv:
-        sys.exit(__doc__)
+    if len(sys.argv) > 3 or {'-h', '--help'} & set(sys.argv):
+        print(__doc__ + '\n' + HELP)
+        sys.exit()
     bench = Bench(*sys.argv[1:])
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(HELP, flush=True)

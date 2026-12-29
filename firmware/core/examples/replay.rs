@@ -22,9 +22,13 @@ use recording::{Recording, Row};
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
-    let Some(path) = arguments.next() else {
-        eprintln!("какую запись повторить?");
-        return ExitCode::FAILURE;
+    let path = arguments.next();
+    let asked_for_help = path.as_ref().is_some_and(|path| path == "-h" || path == "--help");
+    let Some(path) = path.filter(|_| !asked_for_help) else {
+        println!("Повтор записи прогона: сверить каждое решение или вывести внутренние величины.");
+        println!("  cargo run -q --release --example replay -- запись.tetc [имя,имя]");
+        println!("Имя это поле в программе, например friction_share. Код 0: все решения совпали до бита.");
+        return if asked_for_help { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     };
     let names: Vec<String> = arguments.next().map(|names| names.split(',').map(String::from).collect()).unwrap_or_default();
     let bytes = std::fs::read(&path).expect("запись не читается");

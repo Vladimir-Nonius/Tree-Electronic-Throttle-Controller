@@ -270,6 +270,9 @@ def build():
 
 
 if __name__ == '__main__':
+    if len(sys.argv) > 1:
+        print(__doc__)
+        sys.exit()
     binary, failures = build(), []
     with tempfile.TemporaryDirectory() as folder:
         def run(scenario):
