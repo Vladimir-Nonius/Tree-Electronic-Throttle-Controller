@@ -82,7 +82,7 @@ fn faulty_sensor_is_not_used_after_check() {
 /// STRT-10: достоверен один датчик, и он не соответствует паспорту. Результат как для двух: код 55.
 #[test]
 fn single_wrong_sensor_at_stop() {
-    let codes = codes_at_start(|bike| bike.throttle_sensors = [Broken::Open, Broken::Offset(10.0)]);
+    let codes = found_at_start(|bike| bike.throttle_sensors = [Broken::Open, Broken::Offset(10.0)]).codes;
     assert!(codes.contains(&55) && !codes.contains(&25), "{codes:?}");
 }
 

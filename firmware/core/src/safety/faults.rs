@@ -268,6 +268,11 @@ impl FaultCounter {
         } else {
             self.decrease(decay);
         }
+        self.exceeds(allowed_ms)
+    }
+
+    /// Условие уже длится дольше допустимого.
+    pub fn exceeds(&self, allowed_ms: u32) -> bool {
         self.count > allowed_ms
     }
 

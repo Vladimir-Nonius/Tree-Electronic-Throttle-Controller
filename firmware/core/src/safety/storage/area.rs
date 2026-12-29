@@ -1,0 +1,314 @@
+//! Одна область памяти: что в ней лежит, как прочитать её и как дописать запись.
+use super::layout::{self, Contents, Head, Kind, Record};
+use super::{AREA_PIECES, Area, BLANK, Memory};
+use crate::safety::fault_records::FaultRecord;
+use crate::safety::limits::FAULT_LOG_SIZE;
+use crate::safety::retained::Writer;
+use crate::safety::{GripProfile, ThrottleProfile};
+
+/// Данные последней записи одного вида. Какие копии целы, известно по отдельности.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Stored<T> {
+    pub(super) value: T,
+    pub(super) number: u32,
+    usual_copy: bool,
+    inverted_copy: bool,
+}
+
+impl<T> Stored<T> {
+    /// Целы обе копии.
+    pub(super) fn whole(&self) -> bool {
+        self.usual_copy && self.inverted_copy
+    }
+
+    fn mark(&mut self, inverted: bool) {
+        if inverted {
+            self.inverted_copy = true;
+        } else {
+            self.usual_copy = true;
+        }
+    }
+
+    /// Запомнить копию, если она новее прежней. Вторую копию той же записи только отметить: данные в ней те же.
+    fn keep_newest(slot: &mut Option<Self>, value: T, number: u32, inverted: bool) {
+        match slot {
+            Some(stored) if stored.number > number => {}
+            Some(stored) if stored.number == number && inverted => stored.mark(inverted),
+            _ => {
+                let mut stored = Self { value, number, usual_copy: false, inverted_copy: false };
+                stored.mark(inverted);
+                *slot = Some(stored);
+            }
+        }
+    }
+}
+
+/// Номер записи и место её первой копии.
+#[derive(Clone, Copy, Debug)]
+struct Found {
+    number: u32,
+    piece: usize,
+}
+
+/// Где лежит запись о неисправности и что нужно знать, не читая её.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FaultPlace {
+    pub(super) ignition_number: u32,
+    pub(super) code: u8,
+    pub(super) repeats: u16,
+    found: Found,
+    /// Та же неисправность с меньшим числом повторов. Новая запись могла не дописаться и сейчас прочитаться, а потом нет.
+    before: Option<Found>,
+}
+
+/// Последние `fault_log_size` записей о неисправностях в том порядке, в каком их записали (STOR-07).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FaultPlaces {
+    /// Кольцо: перед `next` лежат последние записи, а с `next` начинаются самые старые.
+    places: [Option<FaultPlace>; FAULT_LOG_SIZE],
+    next: usize,
+}
+
+impl FaultPlaces {
+    const fn new() -> Self {
+        Self { places: [None; FAULT_LOG_SIZE], next: 0 }
+    }
+
+    pub(super) fn newest_first(&self) -> impl Iterator<Item = &FaultPlace> {
+        let (later, earlier) = self.places.split_at_checked(self.next).unwrap_or_default();
+        later.iter().rev().chain(earlier.iter().rev()).flatten()
+    }
+
+    pub(super) fn oldest_first(&self) -> impl Iterator<Item = &FaultPlace> {
+        let (later, earlier) = self.places.split_at_checked(self.next).unwrap_or_default();
+        earlier.iter().chain(later).flatten()
+    }
+
+    /// Учесть запись. Их приносят в том порядке, в каком они лежат, и номер включения в них не убывает. Поэтому прежнюю
+    /// запись о той же неисправности ищут только среди последних, а не во всём журнале.
+    fn keep(&mut self, new: FaultPlace, inverted: bool) {
+        let (later, earlier) = self.places.split_at_mut_checked(self.next).unwrap_or_default();
+        let known = (later.iter_mut().rev().chain(earlier.iter_mut().rev()).flatten())
+            .take_while(|place| place.ignition_number >= new.ignition_number)
+            .find(|place| (place.ignition_number, place.code) == (new.ignition_number, new.code));
+        match known {
+            Some(place) if inverted && place.found.number == new.found.number => {} // вторая копия той же записи
+            Some(place) => *place = FaultPlace { before: Some(place.found), ..new },
+            None => {
+                if let Some(oldest) = self.places.get_mut(self.next) {
+                    *oldest = Some(new);
+                }
+                self.next = self.next.saturating_add(1).checked_rem(FAULT_LOG_SIZE).unwrap_or(0);
+            }
+        }
+    }
+}
+
+/// Запись, которую сейчас пишут по кускам.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Writing {
+    record: Record,
+    written: usize,
+    first_piece: usize,
+}
+
+#[cfg(test)]
+impl Writing {
+    pub(super) fn last_piece_of_first_copy(&self) -> super::Piece {
+        self.record.piece(self.record.kind.copy_pieces() - 1).unwrap()
+    }
+}
+
+/// Чем закончился один кусок.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Progress {
+    Going,
+    Done,
+    NoRoom,
+}
+
+/// Что лежит в области.
+#[derive(Clone, Debug)]
+pub(super) struct Contained {
+    pub(super) area: Area,
+    /// Сколько кусков занято. Дальше чисто.
+    used: usize,
+    last_number: u32,
+    /// Наибольший номер включения зажигания, который здесь встретился.
+    pub(super) ignition_number: u32,
+    pub(super) throttle: Option<Stored<ThrottleProfile>>,
+    pub(super) grip: Option<Stored<GripProfile>>,
+    pub(super) baseline: Option<Stored<ThrottleProfile>>,
+    pub(super) contents: Option<Stored<Contents>>,
+    pub(super) faults: FaultPlaces,
+}
+
+impl Contained {
+    /// Стёртая область. Номера записей продолжаются, иначе новое оглавление показалось бы старым.
+    pub(super) fn blank(area: Area, last_number: u32) -> Self {
+        Self {
+            area,
+            used: 0,
+            last_number,
+            ignition_number: 0,
+            throttle: None,
+            grip: None,
+            baseline: None,
+            contents: None,
+            faults: FaultPlaces::new(),
+        }
+    }
+
+    pub(super) fn read(memory: &impl Memory, area: Area) -> Self {
+        let mut contained = Self::blank(area, 0);
+        contained.used = scan(memory, area, |_| true, |piece, record, inverted| contained.remember(piece, record, inverted));
+        contained
+    }
+
+    /// Номер новейшего оглавления в области, ноль: оглавления нет. Остальные записи только пропускаем: так вдвое быстрее.
+    pub(super) fn newest_contents(memory: &impl Memory, area: Area) -> u32 {
+        let mut newest = 0;
+        scan(memory, area, |kind| kind == Kind::Contents, |_, record, _| newest = newest.max(record.number));
+        newest
+    }
+
+    /// Записей для этой программы здесь нет. Занятое место остаётся занятым.
+    pub(super) fn forget_records(&mut self) {
+        *self = Self { used: self.used, ..Self::blank(self.area, self.last_number) };
+    }
+
+    /// Учесть целую копию: прочитанную при запуске или только что записанную. Копии приходят в том порядке, в каком лежат.
+    ///
+    /// Номер недописанной записи получает следующая. Если недописанный кусок однажды всё же прочитается, номера совпадут.
+    /// Поэтому обычная копия с тем же номером заменяет прежнюю: она лежит дальше, значит, новее.
+    fn remember(&mut self, piece: usize, record: &Record, inverted: bool) {
+        self.last_number = self.last_number.max(record.number);
+        let number = record.number;
+        match record.kind {
+            Kind::Throttle => remember(&mut self.throttle, record.data(layout::read_throttle), number, inverted),
+            Kind::Baseline => remember(&mut self.baseline, record.data(layout::read_throttle), number, inverted),
+            Kind::Grip => remember(&mut self.grip, record.data(layout::read_grip), number, inverted),
+            Kind::Contents => {
+                let contents = record.data(Contents::read).or_else(|| Contents::of_other_version(record));
+                self.ignition_number = self.ignition_number.max(contents.map_or(0, |contents| contents.ignition_number));
+                remember(&mut self.contents, contents, number, inverted);
+            }
+            Kind::Fault => {
+                if let Some((ignition_number, FaultRecord { code, repeats, .. })) = record.data(layout::read_fault) {
+                    self.ignition_number = self.ignition_number.max(ignition_number);
+                    let found = Found { number, piece };
+                    self.faults.keep(FaultPlace { ignition_number, code, repeats, found, before: None }, inverted);
+                }
+            }
+        }
+    }
+
+    /// Прочитать запись о неисправности целиком. Первая копия не цела: берём вторую, она лежит следом. Не цела и она: берём
+    /// прежнюю запись о той же неисправности.
+    pub(super) fn read_fault(&self, memory: &impl Memory, place: &FaultPlace) -> Option<(u32, FaultRecord)> {
+        let copies = |found: Found| {
+            let second = Found { piece: found.piece.saturating_add(Kind::Fault.copy_pieces()), ..found };
+            [found, second]
+        };
+        copies(place.found).into_iter().chain(place.before.into_iter().flat_map(copies)).find_map(|Found { number, piece }| {
+            let head = Head::recognise(memory.read(self.area, piece)?)?;
+            let mut record = Record::blank();
+            let whole = read_record(&mut record, memory, self.area, piece, head);
+            (whole && record.number == number).then(|| record.data(layout::read_fault))?
+        })
+    }
+
+    /// Номер действующего оглавления, ноль: его нет.
+    pub(super) fn contents_number(&self) -> u32 {
+        self.contents.as_ref().map_or(0, |contents| contents.number)
+    }
+
+    /// Номер последней записи.
+    pub(super) fn last_number(&self) -> u32 {
+        self.last_number
+    }
+
+    /// Сколько кусков ещё чисто.
+    pub(super) fn free(&self) -> usize {
+        AREA_PIECES.saturating_sub(self.used)
+    }
+
+    /// Начать новую запись. Она получает следующий номер.
+    pub(super) fn begin(&self, kind: Kind, write_data: impl FnOnce(&mut Writer)) -> Writing {
+        let record = Record::new(kind, self.last_number.saturating_add(1), write_data);
+        Writing { record, written: 0, first_piece: 0 }
+    }
+
+    /// Записать один кусок. Не записался: вся запись начинается заново на следующем чистом месте (STOR-17).
+    pub(super) fn write_piece(&mut self, memory: &mut impl Memory, writing: &mut Writing) -> Progress {
+        let kind = writing.record.kind;
+        if self.free() < kind.pieces().saturating_sub(writing.written) {
+            return Progress::NoRoom;
+        }
+        let Some(piece) = writing.record.piece(writing.written) else { return Progress::Done };
+        if writing.written == 0 {
+            writing.first_piece = self.used;
+        }
+        let written = memory.write(self.area, self.used, piece);
+        self.used = self.used.saturating_add(1);
+        writing.written = if written { writing.written.saturating_add(1) } else { 0 };
+        if writing.written < kind.pieces() {
+            return Progress::Going;
+        }
+        self.remember(writing.first_piece, &writing.record, false);
+        self.remember(writing.first_piece.saturating_add(kind.copy_pieces()), &writing.record, true);
+        Progress::Done
+    }
+
+    /// Записать всё сразу. Только до начала цикла управления. Ответ: поместилось ли.
+    pub(super) fn append(&mut self, memory: &mut impl Memory, kind: Kind, write_data: impl FnOnce(&mut Writer)) -> bool {
+        let mut writing = self.begin(kind, write_data);
+        loop {
+            match self.write_piece(memory, &mut writing) {
+                Progress::Going => {}
+                Progress::Done => return true,
+                Progress::NoRoom => return false,
+            }
+        }
+    }
+}
+
+/// Данных нет: запись от другой версии, для этой программы её не существует (STOR-04).
+fn remember<T>(slot: &mut Option<Stored<T>>, value: Option<T>, number: u32, inverted: bool) {
+    if let Some(value) = value {
+        Stored::keep_newest(slot, value, number, inverted);
+    }
+}
+
+/// Перебрать по порядку целые копии нужных видов. Ответ: сколько кусков занято.
+///
+/// Каждая копия находится сама по себе, по своему началу. Поэтому испорченный кусок не прячет то, что лежит за ним.
+fn scan(memory: &impl Memory, area: Area, wanted: impl Fn(Kind) -> bool, mut found: impl FnMut(usize, &Record, bool)) -> usize {
+    let (mut piece, mut used) = (0usize, 0);
+    let mut record = Record::blank(); // одна на всю область: переносить триста байтов ради каждой копии слишком долго
+    while piece < AREA_PIECES {
+        let start = memory.read(area, piece);
+        if start == Some(BLANK) {
+            piece = piece.saturating_add(1);
+            continue;
+        }
+        let length = match start.and_then(Head::recognise) {
+            Some(head) if !wanted(head.kind) => head.kind.copy_pieces(),
+            Some(head) if read_record(&mut record, memory, area, piece, head) => {
+                found(piece, &record, head.inverted);
+                head.kind.copy_pieces()
+            }
+            _ => 1,
+        };
+        piece = piece.saturating_add(length);
+        used = piece;
+    }
+    used.min(AREA_PIECES)
+}
+
+/// Прочитать копию. Ответ: цела ли она.
+fn read_record(record: &mut Record, memory: &impl Memory, area: Area, first_piece: usize, head: Head) -> bool {
+    record.read(head, |index| {
+        Some(first_piece.saturating_add(index)).filter(|piece| *piece < AREA_PIECES).and_then(|piece| memory.read(area, piece))
+    })
+}

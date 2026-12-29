@@ -462,6 +462,7 @@ mod tests {
             ignition_on: true,
             human_command: HumanCommand::None,
             throttle_profile: &LIVE_PROFILE,
+            grip_profile: None,
             throttle_profile_status: ProfileStatus::Ok,
             grip_profile_status: ProfileStatus::Ok,
             throttle_raw_1: 30_000,

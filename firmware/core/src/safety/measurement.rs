@@ -96,6 +96,7 @@ impl Measurement {
             ignition_on: self.confirm_ignition(inputs.ignition_on),
             human_command: inputs.human_command,
             throttle_profile: inputs.throttle_profile,
+            grip_profile: inputs.grip_profile,
             throttle_profile_status: inputs.throttle_profile_status,
             grip_profile_status: inputs.grip_profile_status,
             throttle_raw_1: corrected(inputs.throttle_raw_1, self.supplies.throttle),

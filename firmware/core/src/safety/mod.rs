@@ -16,7 +16,9 @@
 //! | `setpoint` | на сколько открыть заслонку |
 //! | `control` | сколько вольт подать на мотор: режим, регулятор, стартовая проверка, обе калибровки |
 //! | `protection` | неисправности, уровень реакции, мост |
+//! | `fault_records` | записи о неисправностях этой поездки |
 //! | `retained` | укладка сохранённого состояния в байты |
+//! | `storage` | паспорта и журнал неисправностей контроллера без питания; вызывает его слой платы |
 //!
 //! Команду мосту создаёт только защита (PROT-09). Другой файл собрать её не может, это запрещает компилятор:
 //!
@@ -37,12 +39,14 @@
 )]
 
 pub mod control;
+pub mod fault_records;
 pub mod faults;
 pub mod limits;
 pub mod measurement;
 pub mod protection;
 pub mod retained;
 pub mod setpoint;
+pub mod storage;
 
 #[cfg(test)]
 #[path = "../../tests/live_profile/mod.rs"]
@@ -51,6 +55,7 @@ mod live_profile;
 mod model_tests;
 
 use control::Control;
+use fault_records::FaultRecords;
 use faults::FaultCodes;
 use measurement::Measurement;
 use protection::{BridgeCommand, Protection, ProtectionInputs};
@@ -254,9 +259,11 @@ pub struct Measured<'a> {
     pub ignition_on: bool,
     pub human_command: HumanCommand,
     pub throttle_profile: &'a ThrottleProfile,
+    /// Нужен только записи о неисправности: какой из датчиков ручки основной.
+    pub grip_profile: Option<GripProfile>,
     pub throttle_profile_status: ProfileStatus,
     pub grip_profile_status: ProfileStatus,
-    /// Показания датчиков заслонки и ручки с поправкой на питание. Нужны только калибровкам (MEAS-02).
+    /// Показания датчиков заслонки и ручки с поправкой на питание. Нужны калибровкам и записи о неисправности (MEAS-02).
     pub throttle_raw_1: u16,
     pub throttle_raw_2: u16,
     pub grip_raw_1: u16,
@@ -364,41 +371,42 @@ pub struct Rejection {
     pub limit: f32,
 }
 
-/// Причины главы «Калибровка», рядом единица измеренного числа.
+/// Причины главы «Калибровка», рядом единица измеренного числа. Номер причины хранит запись о неисправности:
+/// изменять номера нельзя, новую причину дописывают в конец.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalibrationReason {
     /// Заслонка не сдвинулась или не дошла до упора, В.
-    ThrottleStuck,
+    ThrottleStuck = 1,
     /// Заслонку открывает отрицательное напряжение, В.
-    MotorReversed,
+    MotorReversed = 2,
     /// Показание датчика вне пределов, доля шкалы.
-    SensorOutOfRange,
+    SensorOutOfRange = 3,
     /// Показание датчика почти не изменилось, доля шкалы.
-    SensorTravelSmall,
+    SensorTravelSmall = 4,
     /// Без напряжения заслонка приоткрыта, % хода.
-    RestPositionOpen,
+    RestPositionOpen = 5,
     /// Пружина закрывает заслонку слишком долго или слишком быстро, мс.
-    SpringTimeWrong,
+    SpringTimeWrong = 6,
     /// Мало измеренных точек хода или уравнений. Ноль: уравнений хватило, но решения у них нет.
-    NotEnoughData,
+    NotEnoughData = 7,
     /// Числа первой серии не подтвердились на второй, или трение медленного прохода неровное, В.
-    VoltageErrorLarge,
+    VoltageErrorLarge = 8,
     /// Две серии дали разные числа, доля.
-    SeriesDiffer,
+    SeriesDiffer = 9,
     /// Задержка мотора слишком велика, мс.
-    MotorDelayLong,
+    MotorDelayLong = 10,
     /// Ручку два раза открыли по-разному, % хода ручки.
-    GripOpeningsDiffer,
+    GripOpeningsDiffer = 11,
     /// Напряжение сети низкое или недостоверно, В.
-    SupplyLow,
+    SupplyLow = 12,
     /// Появились обороты, об/мин.
-    EngineTurns,
+    EngineTurns = 13,
     /// Обороты недостоверны: ЭБУ не отвечает. Измеренного числа нет, поэтому оно и предел равны нулю.
-    EngineUnknown,
+    EngineUnknown = 14,
     /// Защита нашла неисправность, её код.
-    FaultFound,
+    FaultFound = 15,
     /// Вышло время, мс.
-    TimeIsUp,
+    TimeIsUp = 16,
 }
 
 /// Выход управления.
@@ -545,6 +553,16 @@ impl Controller {
             new_throttle_profile: control.new_throttle_profile,
             new_grip_profile: control.new_grip_profile,
         }
+    }
+
+    /// Записи о неисправностях этой поездки (STOR-08).
+    pub fn fault_records(&self) -> &FaultRecords {
+        self.protection.fault_records()
+    }
+
+    /// Вернуть записи этой поездки после сброса в пути (STOR-19).
+    pub fn restore_fault_records(&mut self, fault_records: FaultRecords) {
+        self.protection.restore_fault_records(fault_records);
     }
 
     /// Состояние для памяти, которую сброс не стирает (STRT-05). Последние четыре байта: контрольная сумма.

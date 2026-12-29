@@ -2,14 +2,17 @@
 //!
 //! Качество управления здесь не оценивают. Модель проще настоящей заслонки, она нужна только для неисправностей.
 //! Физика заслонки: `throttle_model`.
+use super::fault_records::FaultRecords;
 use super::live_profile::LIVE_PROFILE;
 use super::protection::Verdict;
 use super::*;
 
+mod fault_log;
 mod gaps;
 mod grip_calibration;
 mod grip_check;
 mod modes;
+mod saved_ride;
 mod saved_state;
 mod start_check;
 mod start_supply;
@@ -243,6 +246,10 @@ impl Bike {
 
     fn codes(&self) -> Vec<u8> {
         self.last.fault_codes.iter().collect()
+    }
+
+    fn found(&self) -> Found {
+        Found { codes: self.codes(), records: self.controller.fault_records().clone() }
     }
 
     /// Сколько мс прошло, пока условие не выполнилось.
@@ -944,53 +951,59 @@ fn wrong_setpoint_and_nan_switch_off() {
     assert!(!verdict.bridge_command.is_on() && verdict.fault_codes.contains(63));
 }
 
-/// Сломать на ходу, подождать и посмотреть коды.
-fn codes_after(grip: f32, wait_ms: u32, break_it: impl Fn(&mut Bike)) -> Vec<u8> {
+/// Коды, которые действуют в конце, и записи за всю поездку.
+struct Found {
+    codes: Vec<u8>,
+    records: FaultRecords,
+}
+
+/// Код, измеренное число, предел, уточнение и что нашла защита.
+type Expected = (u8, Option<f32>, Option<f32>, u8, Found);
+
+/// Сломать на ходу, подождать и посмотреть, что нашла защита.
+fn found_after(grip: f32, wait_ms: u32, break_it: impl Fn(&mut Bike)) -> Found {
     let mut bike = Bike::riding_at(grip);
     break_it(&mut bike);
     bike.run(wait_ms);
-    bike.codes()
+    bike.found()
 }
 
-/// Сломать до включения зажигания и посмотреть коды после стартовой проверки.
-fn codes_at_start(break_it: impl Fn(&mut Bike)) -> Vec<u8> {
+/// Сломать до включения зажигания и посмотреть, что защита нашла за стартовую проверку.
+fn found_at_start(break_it: impl Fn(&mut Bike)) -> Found {
     let mut bike = Bike::parked();
     break_it(&mut bike);
     bike.key_on();
     bike.run(1300);
-    bike.codes()
+    bike.found()
 }
 
-/// Каждый код можно вызвать. У кодов из NO_DATA_YET условия ещё нет: появится источник данных, код уйдёт из списка.
+/// Неисправность не остаётся: спрашиваем защиту отдельно много циклов подряд.
+fn found_alone(cycles: u32, setpoint_pct: f32, change: impl Fn(&mut ControlOutput)) -> Found {
+    let mut bike = Bike::riding();
+    let codes = (0..cycles).map(|_| protection_with(&mut bike, setpoint_pct, &change).fault_codes).last();
+    Found { codes: codes.unwrap().iter().collect(), records: bike.controller.fault_records().clone() }
+}
+
+/// Заслонка сама качается между 40 % и 40 % + размах, 20 раз в секунду.
+fn found_shaking(swing_pct: f32) -> Found {
+    let mut bike = Bike::riding_at(40.0);
+    bike.jammed = true;
+    for ms in 0..600u32 {
+        bike.throttle = if (ms / 25).is_multiple_of(2) { 40.0 } else { 40.0 + swing_pct };
+        bike.tick();
+    }
+    bike.found()
+}
+
+/// Каждый код можно вызвать, и рядом с ним стоят верные число, предел и уточнение: STOR-10, таблица «Что записывают вместе
+/// с кодом». У кодов из NO_DATA_YET условия ещё нет: появится источник данных, код уйдёт из списка.
 #[test]
 fn every_code_can_be_triggered() {
     const NO_DATA_YET: [u8; 3] = [65, 66, 72];
-    let shake = |swing: f32| {
-        let mut bike = Bike::riding_at(40.0);
-        bike.jammed = true;
-        for ms in 0..600u32 {
-            bike.throttle = if (ms / 25).is_multiple_of(2) { 40.0 } else { 40.0 + swing };
-            bike.tick();
-        }
-        bike.codes()
-    };
-    let alone = |setpoint: f32, motor_v: f32, mark: u32| {
-        let mut bike = Bike::riding();
-        let mut codes = vec![];
-        for _ in 0..101 {
-            codes = protection_alone(&mut bike, setpoint, motor_v, mark).fault_codes.iter().collect();
-        }
-        codes
-    };
-    let long = |change: fn(&mut ControlOutput)| {
-        let mut bike = Bike::riding();
-        let codes = (0..1100).map(|_| protection_with(&mut bike, 0.0, change).fault_codes);
-        codes.last().unwrap().iter().collect()
-    };
     let after_reset = || {
         let mut bike = Bike::riding_at(40.0);
         bike.reset(true);
-        bike.codes()
+        bike.found()
     };
     let shorts = || {
         let mut bike = Bike::riding_at(20.0);
@@ -998,12 +1011,7 @@ fn every_code_can_be_triggered() {
             bike.inputs.bridge_status = BridgeStatus::Short;
             bike.run(600);
         }
-        bike.codes()
-    };
-    // исправное управление при оборотах само прекращает калибровку: код 81 ловит неисправное
-    let calibration_with_engine_running = || {
-        let mut bike = Bike::riding();
-        protection_with(&mut bike, 0.0, |control| control.mode = Mode::GripCalibration).fault_codes.iter().collect()
+        bike.found()
     };
     let calibration_failed = || {
         let mut bike = Bike::parked();
@@ -1011,7 +1019,7 @@ fn every_code_can_be_triggered() {
         bike.command(HumanCommand::CalibrateGrip);
         bike.grip_sensors[0] = Broken::Open;
         bike.tick();
-        bike.codes()
+        bike.found()
     };
     let last_sensor_stuck = || {
         let mut bike = Bike::riding_at(20.0);
@@ -1020,55 +1028,71 @@ fn every_code_can_be_triggered() {
         bike.throttle_sensors[1] = Broken::Stuck(20.0);
         bike.grip = 29.0;
         bike.run(400);
-        bike.codes()
+        bike.found()
     };
-    let seen: Vec<(u8, Vec<u8>)> = vec![
-        (11, codes_after(40.0, 50, |bike| bike.grip_sensors[0] = Broken::Open)),
-        (12, codes_after(40.0, 100, |bike| bike.grip_sensors[1] = Broken::Offset(20.0))),
-        (13, codes_after(40.0, 50, |bike| bike.grip_sensors = [Broken::Open; 2])),
-        (14, codes_after(40.0, 50, |bike| bike.inputs.grip_supply_2_v = 4.0)),
-        (15, codes_at_start(|bike| bike.grip = 30.0)),
-        (21, codes_after(40.0, 50, |bike| bike.throttle_sensors[1] = Broken::Open)),
-        (22, codes_after(40.0, 100, |bike| bike.throttle_sensors[1] = Broken::Offset(-20.0))),
-        (23, codes_after(40.0, 50, |bike| bike.throttle_sensors = [Broken::Open; 2])),
-        (24, codes_after(40.0, 50, |bike| bike.inputs.throttle_supply_v = 5.6)),
-        (25, codes_at_start(|bike| bike.throttle_sensors[1] = Broken::Offset(10.0))),
-        (26, last_sensor_stuck()),
-        (38, codes_after(40.0, 400, |bike| bike.throttle_sensors[0] = Broken::Stuck(60.0))),
-        (39, codes_after(30.0, 700, |bike| (bike.throttle_sensors[1], bike.jammed) = (Broken::Stuck(60.0), true))),
-        (31, codes_after(60.0, 250, |bike| (bike.jammed, bike.grip) = (true, 0.0))),
-        (32, codes_after(60.0, 450, |bike| (bike.jammed, bike.grip) = (true, 0.0))),
-        (33, alone(12.5, 12.5, 0)),
-        (34, codes_after(20.0, 700, |bike| (bike.jammed, bike.grip) = (true, 60.0))),
-        (35, shake(2.0)),
-        (36, long(|control| control.gain_at_limit = true)),
-        (37, shake(5.0)),
-        (41, codes_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Overheat)),
-        (42, codes_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Short)),
-        (43, shorts()),
-        (44, codes_after(20.0, 10_050, |bike| (bike.inputs.engine_rpm, bike.inputs.supply_v) = (0.0, 5.0))),
-        (45, long(|control| control.motor_voltage_request_v = -13.1)),
-        (46, codes_after(20.0, 1, |bike| bike.inputs.bridge_status = BridgeStatus::Undervoltage)),
-        (47, codes_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Open)),
-        (51, codes_at_start(|bike| bike.inputs.throttle_profile_status = ProfileStatus::Missing)),
-        (52, codes_after(20.0, 1, |bike| bike.inputs.grip_profile_status = ProfileStatus::OneCopyDamaged)),
-        (53, codes_after(20.0, 1, |bike| bike.inputs.throttle_profile_status = ProfileStatus::BothCopiesDamaged)),
-        (54, codes_after(20.0, 1, |bike| bike.inputs.grip_profile_status = ProfileStatus::BothCopiesDamaged)),
-        (55, codes_at_start(|bike| bike.throttle_sensors = [Broken::Offset(10.0); 2])),
-        (56, codes_at_start(|bike| bike.jammed = true)),
-        (57, codes_at_start(|bike| bike.weaken_the_spring(0.55))),
-        (61, after_reset()),
-        (62, codes_after(20.0, 1, |bike| bike.inputs.reset_count = 6)),
-        (63, alone(0.0, f32::NAN, 0)),
-        (64, alone(0.0, 0.0, 1)),
-        (71, codes_after(20.0, 1, |bike| bike.inputs.ecu_age_ms = 501)),
-        (81, calibration_with_engine_running()),
-        (82, calibration_failed()),
+    // исправное управление при оборотах само прекращает калибровку: код 81 ловит неисправное
+    let calibration_with_engine_running = || found_alone(1, 0.0, |control| control.mode = Mode::GripCalibration);
+    let jam = |bike: &mut Bike, grip: f32| (bike.jammed, bike.grip) = (true, grip);
+    const NO: Option<f32> = None;
+    #[rustfmt::skip]
+    let seen: Vec<Expected> = vec![
+        // код, измеренное число, предел, уточнение, как вызвать
+        (11, Some(0.0), Some(0.02), 1, found_after(40.0, 50, |bike| bike.grip_sensors[0] = Broken::Open)),
+        (12, Some(20.0), Some(5.0), 0, found_after(40.0, 100, |bike| bike.grip_sensors[1] = Broken::Offset(20.0))),
+        (13, Some(0.0), Some(0.02), 1, found_after(40.0, 50, |bike| bike.grip_sensors = [Broken::Open; 2])),
+        (14, Some(4.0), Some(4.5), 2, found_after(40.0, 50, |bike| bike.inputs.grip_supply_2_v = 4.0)),
+        (15, Some(30.0), Some(5.0), 0, found_at_start(|bike| bike.grip = 30.0)),
+        (21, Some(0.9998), Some(0.98), 2, found_after(40.0, 50, |bike| bike.throttle_sensors[1] = Broken::Short)),
+        (22, Some(20.0), Some(2.0), 0, found_after(40.0, 100, |bike| bike.throttle_sensors[1] = Broken::Offset(-20.0))),
+        (23, Some(0.0), Some(0.02), 1, found_after(40.0, 50, |bike| bike.throttle_sensors = [Broken::Open; 2])),
+        (24, Some(5.6), Some(5.5), 0, found_after(40.0, 50, |bike| bike.inputs.throttle_supply_v = 5.6)),
+        (25, Some(10.0), Some(2.0), 2, found_at_start(|bike| bike.throttle_sensors[1] = Broken::Offset(10.0))),
+        (26, Some(9.0), Some(1.0), 0, last_sensor_stuck()),
+        (38, NO, NO, 0, found_after(40.0, 400, |bike| bike.throttle_sensors[0] = Broken::Stuck(60.0))),
+        (39, Some(30.0), Some(2.0), 0, found_after(30.0, 700, |bike| (bike.throttle_sensors[1], bike.jammed) = (Broken::Stuck(60.0), true))),
+        (31, Some(60.0), Some(5.0), 0, found_after(60.0, 250, |bike| jam(bike, 0.0))),
+        (32, Some(60.0), Some(5.0), 0, found_after(60.0, 450, |bike| jam(bike, 0.0))),
+        (33, Some(12.5), Some(12.0), 0, found_alone(101, 12.5, |_| {})),
+        (34, Some(40.0), Some(5.0), 0, found_after(20.0, 700, |bike| jam(bike, 60.0))),
+        (35, Some(15.0), Some(14.0), 0, found_shaking(2.0)),
+        (36, NO, NO, 0, found_alone(1100, 0.0, |control| control.gain_at_limit = true)),
+        (37, Some(4.0), Some(3.0), 0, found_shaking(5.0)),
+        (41, Some(13.0), NO, 0, found_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Overheat)),
+        (42, Some(13.0), NO, 0, found_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Short)),
+        (43, Some(4.0), Some(3.0), 0, shorts()),
+        (44, Some(5.0), Some(6.0), 0, found_after(20.0, 10_050, |bike| (bike.inputs.engine_rpm, bike.inputs.supply_v) = (0.0, 5.0))),
+        (45, Some(13.1), Some(13.0), 0, found_alone(1100, 0.0, |control| control.motor_voltage_request_v = -13.1)),
+        (46, Some(13.0), NO, 0, found_after(20.0, 1, |bike| bike.inputs.bridge_status = BridgeStatus::Undervoltage)),
+        (47, Some(13.0), NO, 0, found_after(20.0, 50, |bike| bike.inputs.bridge_status = BridgeStatus::Open)),
+        (51, NO, NO, 1, found_at_start(|bike| bike.inputs.throttle_profile_status = ProfileStatus::Missing)),
+        (52, NO, NO, 2, found_after(20.0, 1, |bike| bike.inputs.grip_profile_status = ProfileStatus::OneCopyDamaged)),
+        (53, NO, NO, 0, found_after(20.0, 1, |bike| bike.inputs.throttle_profile_status = ProfileStatus::BothCopiesDamaged)),
+        (54, NO, NO, 0, found_after(20.0, 1, |bike| bike.inputs.grip_profile_status = ProfileStatus::BothCopiesDamaged)),
+        (55, Some(10.0), Some(2.0), 0, found_at_start(|bike| bike.throttle_sensors = [Broken::Offset(10.0); 2])),
+        (56, Some(0.0), Some(2.0), 0, found_at_start(|bike| bike.jammed = true)),
+        (57, Some(23.8), Some(2.0), 0, found_at_start(|bike| bike.weaken_the_spring(0.55))),
+        (61, NO, NO, 0, after_reset()),
+        (62, Some(6.0), Some(5.0), 0, found_after(20.0, 1, |bike| bike.inputs.reset_count = 6)),
+        (63, NO, NO, 0, found_alone(1, 0.0, |control| control.motor_voltage_v = f32::NAN)),
+        (64, NO, NO, 3, found_alone(1, 0.0, |control| control.flow_mark_3 += 1)),
+        (71, NO, NO, 0, found_after(20.0, 1, |bike| bike.inputs.ecu_age_ms = 501)),
+        (81, Some(3000.0), Some(50.0), 0, calibration_with_engine_running()),
+        (82, Some(0.0), Some(0.02), 3, calibration_failed()),
     ];
-    for (code, codes) in &seen {
-        assert!(codes.contains(code), "код {code} не появился: {codes:?}");
+    let mut wrong = vec![];
+    for (code, measured, limit, detail, found) in &seen {
+        assert!(found.codes.contains(code), "код {code} не появился: {:?}", found.codes);
+        let record = found.records.iter().find(|record| record.code == *code).unwrap();
+        let close = |one: Option<f32>, two: Option<f32>| match (one, two) {
+            (Some(one), Some(two)) => (one - two).abs() <= 0.02 * two.abs().max(1.0),
+            (one, two) => one == two,
+        };
+        if !close(record.measured, *measured) || !close(record.limit, *limit) || record.detail != *detail {
+            wrong.push(format!("код {code}: ждали {measured:?}, {limit:?}, {detail}; записано {record:?}"));
+        }
     }
-    let mut covered: Vec<u8> = seen.iter().map(|(code, _)| *code).chain(NO_DATA_YET).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let mut covered: Vec<u8> = seen.iter().map(|row| row.0).chain(NO_DATA_YET).collect();
     let mut table: Vec<u8> = faults::FAULT_TABLE.iter().map(|row| row.code).collect();
     covered.sort_unstable();
     table.sort_unstable();

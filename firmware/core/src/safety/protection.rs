@@ -5,6 +5,11 @@
 //! 1. обнаружить: [`Observer`] помнит недавнее и отвечает на вопрос каждой строки таблицы;
 //! 2. решить: наибольший уровень из действующих и закреплённых кодов;
 //! 3. исполнить: включить или отключить мост.
+//!
+//! Каждую неисправность она ещё и записывает: файл `protection/evidence.rs` даёт число и предел.
+mod evidence;
+
+use super::fault_records::{self, FaultRecord, FaultRecords};
 use super::faults::{
     BridgeFault, CalibrationFault, Decay, FAULT_COUNT, FAULT_TABLE, Fault, FaultCodes, FaultCounter, GripFault, LinkFault,
     MotionFault, ProgramFault, StartFault, ThrottleFault,
@@ -79,6 +84,11 @@ pub struct Protection {
     bridge_was_on: bool,
     /// Мост в этой поездке ещё не включали: его состояние осталось от прошлой (PROT-19).
     old_bridge_status: bool,
+    fault_records: FaultRecords,
+    /// Последнее событие старта. Пока его не было, поездки нет и записывать некуда.
+    ride_started_by: StartKind,
+    /// Время от включения зажигания.
+    ride_ms: u32,
 }
 
 impl Protection {
@@ -91,6 +101,9 @@ impl Protection {
             bridge_off_ms: BRIDGE_OFF_LONG_MS,
             bridge_was_on: false,
             old_bridge_status: false,
+            fault_records: FaultRecords::new(),
+            ride_started_by: StartKind::None,
+            ride_ms: 0,
         }
     }
 
@@ -98,6 +111,9 @@ impl Protection {
     pub fn step(&mut self, inputs: &ProtectionInputs) -> Verdict {
         if inputs.measured.start_kind == StartKind::Ignition {
             *self = Self { old_bridge_status: true, ..Self::blank() }; // PROT-06, PROT-18
+        }
+        if inputs.measured.start_kind != StartKind::None {
+            self.ride_started_by = inputs.measured.start_kind;
         }
         if inputs.measured.accepted_calibration().is_some() {
             self.start_again_for_calibration();
@@ -115,6 +131,7 @@ impl Protection {
         let reaction_level = fault_codes.highest_level(); // PROT-05
         let bridge_command = command_bridge(inputs, reported_status, reaction_level, found.bridge_inhibited);
         self.count_bridge_off(&bridge_command, bridge_status);
+        self.ride_ms = self.ride_ms.saturating_add(1);
         Verdict {
             bridge_command,
             reaction_level,
@@ -126,24 +143,47 @@ impl Protection {
     }
 
     /// Принят запрос калибровки: память заново, закреплённый уровень снят (PROT-06). Остаётся всё, что относится к самому
-    /// мосту: пауза перед повторным включением, время, пока он отключён, и прошлое ли у него состояние.
+    /// мосту: пауза перед повторным включением, время, пока он отключён, и прошлое ли у него состояние. Остаются и записи
+    /// о неисправностях: поездка та же.
     fn start_again_for_calibration(&mut self) {
         let retry = BridgeRetry { shorts: 0, ..self.observer.retry };
         let observer = Observer { retry, ..Observer::new() };
-        let (bridge_off_ms, old_bridge_status) = (self.bridge_off_ms, self.old_bridge_status);
-        *self = Self { observer, bridge_off_ms, old_bridge_status, ..Self::blank() };
+        self.observer = observer;
+        self.counters = [FaultCounter::new(); FAULT_COUNT];
+        self.latched_codes = FaultCodes::default();
+        self.bridge_was_on = false;
     }
 
     /// Шаг 1. Проверить каждую строку таблицы, которая действует в этом режиме (PROT-02, PROT-04, PROT-15).
+    /// Неисправность началась: записать её вместе с числом (STOR-08, STOR-10).
     fn check_table(&mut self, inputs: &ProtectionInputs) -> Found {
         let mut found = Found { codes: self.latched_codes, bridge_inhibited: false };
-        for (row, counter) in FAULT_TABLE.iter().zip(&mut self.counters) {
+        for ((row, counter), slot) in FAULT_TABLE.iter().zip(&mut self.counters).zip(self.fault_records.rows_mut()) {
             if !row.acts_in(inputs.control.mode) {
                 continue;
             }
             let bad = self.observer.condition(row.fault, inputs);
+            let acted_before = counter.exceeds(row.allowed_ms);
             if !counter.update(bad, row.allowed_ms, row.decay) {
                 continue;
+            }
+            if !acted_before && self.ride_started_by != StartKind::None {
+                fault_records::note(slot, || {
+                    let evidence = self.observer.evidence(row.fault, inputs);
+                    FaultRecord {
+                        code: row.code,
+                        level: row.level,
+                        measured: evidence.measured,
+                        limit: evidence.limit,
+                        detail: evidence.detail,
+                        repeats: 1,
+                        time_ms: self.ride_ms,
+                        start_kind: self.ride_started_by,
+                        grip_pct: inputs.measured.grip.pct,
+                        position_pct: inputs.measured.position.pct,
+                        engine_rpm: inputs.measured.engine_rpm,
+                    }
+                });
             }
             found.codes.add(row.code);
             found.bridge_inhibited |= row.inhibits_bridge;
@@ -190,6 +230,15 @@ impl Protection {
         self.observer.stop_probe.result
     }
 
+    pub fn fault_records(&self) -> &FaultRecords {
+        &self.fault_records
+    }
+
+    /// После сброса в пути поездка та же: слой платы возвращает её записи (STOR-19).
+    pub fn restore_fault_records(&mut self, fault_records: FaultRecords) {
+        self.fault_records = fault_records;
+    }
+
     /// Сохранить то, что нельзя определить заново (STRT-05).
     pub fn save(&self, to: &mut Writer) {
         for counter in &self.counters {
@@ -199,9 +248,11 @@ impl Protection {
         to.u32(self.bridge_off_ms);
         self.observer.save(to);
         to.bool(self.old_bridge_status);
+        to.u32(self.ride_ms);
     }
 
     /// Восстановить после сброса. Во время сброса мост был отключён, это время прибавляем (STRT-05, STRT-19).
+    /// Записи о неисправностях возвращают отдельно: каждый цикл сохранять их все слишком долго.
     pub fn load(from: &mut Reader) -> Option<Self> {
         let mut counters = [FaultCounter::new(); FAULT_COUNT];
         for counter in &mut counters {
@@ -214,6 +265,9 @@ impl Protection {
             observer: Observer::load(from)?,
             bridge_was_on: false,
             old_bridge_status: from.bool()?,
+            fault_records: FaultRecords::new(),
+            ride_started_by: StartKind::None,
+            ride_ms: from.u32()?,
         })
     }
 }

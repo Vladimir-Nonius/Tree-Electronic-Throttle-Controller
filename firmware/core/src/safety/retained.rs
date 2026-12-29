@@ -28,6 +28,10 @@ impl<'a> Writer<'a> {
         self.bytes(&[value]);
     }
 
+    pub fn u16(&mut self, value: u16) {
+        self.bytes(&value.to_le_bytes());
+    }
+
     pub fn u32(&mut self, value: u32) {
         self.bytes(&value.to_le_bytes());
     }
@@ -78,6 +82,10 @@ impl<'a> Reader<'a> {
         self.rest.next().copied()
     }
 
+    pub fn u16(&mut self) -> Option<u16> {
+        self.bytes().map(u16::from_le_bytes)
+    }
+
     pub fn u32(&mut self) -> Option<u32> {
         self.bytes().map(u32::from_le_bytes)
     }
@@ -97,21 +105,29 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Контрольная сумма CRC-32 (STRT-05). Считает по одному биту: состояние короткое, таблица не нужна.
+/// Контрольная сумма CRC-32 (STRT-05, STOR-01). Считает по байту: после сброса в пути нужно успеть прочитать всю память.
 pub fn checksum(bytes: &[u8]) -> u32 {
-    let mut sum = u32::MAX;
-    for byte in bytes {
-        sum ^= u32::from(*byte);
-        for _ in 0..8 {
-            let lowest_bit_set = sum & 1 != 0;
-            sum >>= 1;
-            if lowest_bit_set {
-                sum ^= 0xEDB8_8320;
-            }
-        }
-    }
-    !sum
+    let remainder = |byte: u32| REMAINDERS.get((byte & 0xFF) as usize).copied().unwrap_or(0);
+    !bytes.iter().fold(u32::MAX, |sum, byte| (sum >> 8) ^ remainder(sum ^ u32::from(*byte)))
 }
+
+/// Остатки от деления одного байта на многочлен CRC-32.
+#[expect(clippy::indexing_slicing, reason = "таблицу вычисляет компилятор")]
+const REMAINDERS: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut byte = 0;
+    while byte < table.len() {
+        let mut remainder = byte as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            remainder = if remainder & 1 == 0 { remainder >> 1 } else { (remainder >> 1) ^ 0xEDB8_8320 };
+            bit += 1;
+        }
+        table[byte] = remainder;
+        byte += 1;
+    }
+    table
+};
 
 #[cfg(test)]
 mod tests {
@@ -119,7 +135,7 @@ mod tests {
 
     #[test]
     fn numbers_survive() {
-        let mut bytes = [0; 31];
+        let mut bytes = [0; 33];
         let mut to = Writer::new(&mut bytes);
         to.bool(true);
         to.u32(70_000);
@@ -127,6 +143,7 @@ mod tests {
         to.optional_f32(None);
         to.u128(1 << 82);
         to.u8(7);
+        to.u16(40_000);
         assert_eq!(to.free_bytes(), 0);
         let mut from = Reader::new(&bytes);
         assert_eq!(from.bool(), Some(true));
@@ -135,6 +152,7 @@ mod tests {
         assert_eq!(from.optional_f32(), Some(None));
         assert_eq!(from.u128(), Some(1 << 82));
         assert_eq!(from.u8(), Some(7));
+        assert_eq!(from.u16(), Some(40_000));
         assert_eq!(from.u8(), None);
     }
 

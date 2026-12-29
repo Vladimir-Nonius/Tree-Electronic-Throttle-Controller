@@ -96,7 +96,7 @@ fn forced_closing_ends_near_setpoint() {
 /// Коды 13 и 54: паспорта ручки нет, поэтому оба датчика недостоверны. Причина одна, код один.
 #[test]
 fn lost_grip_profile_is_one_fault() {
-    let codes = codes_after(20.0, 100, |bike| bike.inputs.grip_profile_status = ProfileStatus::BothCopiesDamaged);
+    let codes = found_after(20.0, 100, |bike| bike.inputs.grip_profile_status = ProfileStatus::BothCopiesDamaged).codes;
     assert_eq!(codes, vec![54]);
 }
 

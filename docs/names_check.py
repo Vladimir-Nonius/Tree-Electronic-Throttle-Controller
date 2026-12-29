@@ -30,7 +30,7 @@ def doc(f):
 
 
 def kod(f):
-    s = open(os.path.join(KOD, f), encoding='utf-8').read().split('#[cfg(test)]\nmod tests')[0]
+    s = open(os.path.join(KOD, f), encoding='utf-8').read().split('#[cfg(test)]\nmod tests {')[0]
     return re.sub(r'//.*', '', s)
 
 
@@ -111,6 +111,11 @@ for r in re.findall(r'\n    row\((\d\d.*)\),', kod('faults.rs')):
 beda += [f'faults.rs: нет строки кода {k}' for k in gde if k not in stroki]
 beda += [f'faults.ru.md: у кода {k} нет имени' for k in gde if k not in imya]
 
+# 3а. причины отказа калибровки: номер и имя
+v_glave = {(c[0], c[2].strip('`')) for c in tablica(doc('calibration.ru.md')) if len(c) == 6 and c[0].isdigit() and c[2].startswith('`')}
+v_programme = {(n, i) for i, n in re.findall(r'(\w+) = (\d+),', re.search(r'enum CalibrationReason \{(.*?)\n\}', kod('mod.rs'), re.S)[1])}
+beda += [f'причина калибровки {n} {i}: есть только в {"главе" if (n, i) in v_glave else "программе"}' for n, i in sorted(v_glave ^ v_programme)]
+
 # 4. общая ветка
 usloviya = re.findall(r'fn (\w*condition)\(.*?\n(?:    )?\}', kod('protection.rs'), re.S)
 for m in re.finditer(r'fn (\w*condition)\(.*?\n(?:    )?\}\n', kod('protection.rs'), re.S):
@@ -124,10 +129,9 @@ ZHDUT_CHISLA = {
     'слой платы': 'ADC_REFERENCE_V SENSOR_DIVIDER PWM_FREQUENCY_HZ CYCLE_BUDGET_MS '
                   'CYCLE_JITTER_MAX_US CLOCK_TOLERANCE_PCT PROGRAM_CHECK_TIME_S RESET_WINDOW_S WATCHDOG_TIMEOUT_MS',
     'индикация и связь': 'CAN_PERIOD_MS MORSE_DOT_MS',
-    'хранение': 'FAULT_LOG_SIZE STORAGE_AREA_BYTES PROFILE_VERSION',
 }
 zhdut = {n for s in ZHDUT_CHISLA.values() for n in s.split()}
-fayly = [os.path.relpath(os.path.join(d, f), KOD) for d, _, ff in os.walk(KOD) for f in ff if f.endswith('.rs') and f != 'model_tests.rs' and 'model_tests' not in d]
+fayly = [os.path.relpath(os.path.join(d, f), KOD) for d, _, ff in os.walk(KOD) for f in ff if f.endswith('.rs') and f not in ('model_tests.rs', 'tests.rs') and 'model_tests' not in d]
 vse = '\n'.join(kod(f) for f in fayly)
 for n, _, _ in konstanty:
     raz = len(re.findall(r'\b' + n + r'\b', vse))
@@ -185,9 +189,11 @@ def polya(f, s):
 
 OSI, chasti = ('position', 'grip'), polya('mod.rs', 'AxisReading')
 obshchie = {f'{o}_{c}' for c in chasti for o in OSI if any(f'{x}_{c}' in svyazi for x in OSI)}  # часть есть у обеих осей, нужна бывает одной
+# два килобайта каждый цикл не копируют: записи читают методом
+METODOM = {'защита': 'fault_records'}
 lishnie = set()
 for f, (fayl, struktura) in VYHOD.items():
-    est = set()
+    est = {METODOM[f]} if f in METODOM and f'pub fn {METODOM[f]}(&self)' in kod(fayl) else set()
     for p, tip in polya(fayl, struktura).items():
         est |= {f'{p}_{c}' for c in chasti} if tip == 'AxisReading' else {p}
     est |= {n for n, z in PRIZNAK.items() if z in est}
