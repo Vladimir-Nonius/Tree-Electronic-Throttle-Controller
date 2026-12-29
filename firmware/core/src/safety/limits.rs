@@ -194,6 +194,8 @@ pub const CAN_PERIOD_MS: u32 = 10;
 pub const USB_TIMEOUT_MS: u32 = 500;
 /// мс: длительность точки в сигнале SOS.
 pub const MORSE_DOT_MS: u32 = 200;
+/// мс: сколько движения помещается в очереди от компьютера.
+pub const COMPUTER_QUEUE_MS: usize = 250;
 /// записи: размер журнала неисправностей контроллера.
 pub const FAULT_LOG_SIZE: usize = 64;
 /// Размер одной из двух областей энергонезависимой памяти, байт.
@@ -415,6 +417,8 @@ pub const GRIP_OPEN_MATCH_PCT: f32 = 2.0;
 
 // --- Плата и стенд. Защита этих чисел не использует ---
 
+/// кадры: сколько их ждёт передачи компьютеру.
+pub const USB_QUEUE_FRAMES: usize = 128;
 /// Гц: частота ШИМ моста на стенде.
 pub const PWM_FREQUENCY_HZ: u32 = 1000;
 /// А: предел тока мотора.

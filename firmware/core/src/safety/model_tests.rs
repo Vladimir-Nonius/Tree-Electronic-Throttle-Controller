@@ -7,11 +7,15 @@ use super::live_profile::LIVE_PROFILE;
 use super::protection::Verdict;
 use super::*;
 
+mod bench;
+mod computer;
+mod computer_link;
 mod fault_log;
 mod gaps;
 mod grip_calibration;
 mod grip_check;
 mod modes;
+mod replay;
 mod saved_ride;
 mod saved_state;
 mod start_check;
@@ -19,6 +23,7 @@ mod start_supply;
 mod stop_probe;
 mod throttle_calibration;
 mod throttle_model;
+mod virtual_bench;
 mod wake_up;
 
 const ENDS_1: SensorEnds = SensorEnds { closed_raw: 26_000, open_raw: 60_000 };
@@ -80,6 +85,8 @@ struct Bike {
     pulls_open: bool,
     bridge_was_on: bool,
     inputs: Inputs<'static>,
+    /// Входы последнего цикла: события из `inputs` к этому времени уже убраны.
+    used_inputs: Inputs<'static>,
     last: Outputs,
 }
 
@@ -102,6 +109,7 @@ impl Bike {
             start_kind: StartKind::None,
             ignition_on: false,
             human_command: HumanCommand::None,
+            computer_request_pct: None,
             throttle_profile: &PROFILE,
             grip_profile: Some(GRIP_PROFILE),
             throttle_profile_status: ProfileStatus::Ok,
@@ -130,6 +138,7 @@ impl Bike {
             pulls_open: false,
             bridge_was_on: false,
             inputs,
+            used_inputs: inputs,
             last: Controller::new(None).step(&inputs),
         };
         bike.run(5);
@@ -201,6 +210,7 @@ impl Bike {
     fn tick(&mut self) {
         self.time_ms += 1;
         self.read_sensors();
+        self.used_inputs = self.inputs;
         self.last = self.controller.step(&self.inputs);
         self.check_always();
         let is_on = self.last.bridge_command.is_on();
@@ -932,7 +942,14 @@ fn protection_with(bike: &mut Bike, setpoint_pct: f32, change: impl Fn(&mut Cont
     };
     change(&mut control);
     let setpoint = Setpoint { setpoint_pct, flow_mark_2: flow_mark(cycle, 2) };
-    let inputs = ProtectionInputs { cycle, measured: &measured, setpoint: &setpoint, control: &control, reset_count: 0 };
+    let inputs = ProtectionInputs {
+        cycle,
+        measured: &measured,
+        setpoint: &setpoint,
+        control: &control,
+        reset_count: 0,
+        comm_status: CommStatus::default(),
+    };
     bike.controller.protection.step(&inputs)
 }
 

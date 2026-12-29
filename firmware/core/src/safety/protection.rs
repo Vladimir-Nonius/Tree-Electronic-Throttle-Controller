@@ -18,8 +18,8 @@ use super::limits::*;
 use super::measurement::{differ, sensor_supply_ok};
 use super::retained::{Reader, Writer};
 use super::{
-    AxisReading, BridgeStatus, CalibrationStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus, Sensor, Setpoint,
-    StartKind, StopProbeResult, flow_mark,
+    AxisReading, BridgeStatus, CalibrationStatus, CommStatus, ControlOutput, GripZeroStatus, Measured, Mode, ProfileStatus,
+    Sensor, Setpoint, StartKind, StopProbeResult, flow_mark,
 };
 
 /// Время отключения моста, когда настоящее неизвестно: заведомо «долго» (STRT-06).
@@ -59,6 +59,8 @@ pub struct ProtectionInputs<'a> {
     pub setpoint: &'a Setpoint,
     pub control: &'a ControlOutput,
     pub reset_count: u32,
+    /// Из прошлого цикла: индикация и связь работает после защиты.
+    pub comm_status: CommStatus,
 }
 
 /// Решение защиты.
@@ -368,7 +370,7 @@ impl Observer {
             Fault::Bridge(fault) => self.bridge_condition(fault, inputs),
             Fault::Start(fault) => start_condition(fault, inputs),
             Fault::Program(fault) => program_condition(fault, inputs),
-            Fault::Link(fault) => link_condition(fault, inputs.measured),
+            Fault::Link(fault) => link_condition(fault, inputs),
             Fault::Calibration(fault) => calibration_condition(fault, inputs),
         }
     }
@@ -478,10 +480,10 @@ fn program_condition(fault: ProgramFault, inputs: &ProtectionInputs) -> bool {
 }
 
 /// Связь.
-fn link_condition(fault: LinkFault, measured: &Measured) -> bool {
+fn link_condition(fault: LinkFault, inputs: &ProtectionInputs) -> bool {
     match fault {
-        LinkFault::EcuDataOld => !measured.request_valid,
-        LinkFault::UsbDataLost => false, // индикации и связи ещё нет
+        LinkFault::EcuDataOld => !inputs.measured.request_valid,
+        LinkFault::UsbDataLost => inputs.comm_status.usb_lost,
     }
 }
 

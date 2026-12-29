@@ -73,7 +73,8 @@ impl Measurement {
                 self.throttle.step(throttle_positions, &THROTTLE_RULES)
             };
             let engine_stopped = engine_stopped(inputs.engine_rpm, engine_rpm_valid);
-            (position, self.measure_grip(cycle, grip_positions, engine_stopped))
+            let grip = self.measure_grip(cycle, grip_positions, engine_stopped);
+            (position, instead_of_grip(inputs.computer_request_pct, grip))
         } else {
             (AxisReading::default(), AxisReading::default())
         };
@@ -168,6 +169,12 @@ impl Measurement {
             ignition_off_ms: from.u32()?,
         })
     }
+}
+
+/// Положение от компьютера вместо ручки (MEAS-22, MEAS-36). Датчики ручки остаются настоящими: защита проверяет их по-прежнему.
+fn instead_of_grip(computer_request_pct: Option<f32>, grip: AxisReading) -> AxisReading {
+    let request = computer_request_pct.filter(|request| (0.0..=100.0).contains(request));
+    if request.is_some() { AxisReading { pct: request, valid: true, measured_now: true, ..grip } } else { grip }
 }
 
 // ---------------------------------------------------------------- положение по одному датчику
@@ -1036,6 +1043,7 @@ mod tests {
             start_kind: StartKind::Ignition,
             ignition_on: true,
             human_command: HumanCommand::None,
+            computer_request_pct: None,
             throttle_profile: profile,
             grip_profile: Some(GripProfile { sensor_1: ENDS, sensor_2: ENDS, main_sensor: 1 }),
             throttle_profile_status: ProfileStatus::Ok,

@@ -18,6 +18,7 @@
 //! | `protection` | неисправности, уровень реакции, мост |
 //! | `fault_records` | записи о неисправностях этой поездки |
 //! | `retained` | укладка сохранённого состояния в байты |
+//! | `communication` | что узнают компьютер и человек; вызывает его слой платы после команды мосту |
 //! | `storage` | паспорта и журнал неисправностей контроллера без питания; вызывает его слой платы |
 //!
 //! Команду мосту создаёт только защита (PROT-09). Другой файл собрать её не может, это запрещает компилятор:
@@ -38,6 +39,7 @@
     )
 )]
 
+pub mod communication;
 pub mod control;
 pub mod fault_records;
 pub mod faults;
@@ -53,6 +55,9 @@ pub mod storage;
 mod live_profile;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+#[path = "../../tests/recording/mod.rs"]
+mod recording;
 
 use control::Control;
 use fault_records::FaultRecords;
@@ -184,6 +189,8 @@ pub struct Inputs<'a> {
     pub start_kind: StartKind,
     pub ignition_on: bool,
     pub human_command: HumanCommand,
+    /// Положение, которое просит компьютер вместо ручки. Передаёт только слой платы стенда (BRD-04).
+    pub computer_request_pct: Option<f32>,
     /// Ссылка: копировать больше сотни чисел каждую миллисекунду незачем.
     pub throttle_profile: &'a ThrottleProfile,
     pub grip_profile: Option<GripProfile>,
@@ -363,6 +370,13 @@ pub enum CalibrationStatus {
     Rejected(Rejection),
 }
 
+impl CalibrationStatus {
+    /// Номер шага, пока калибровка идёт. В остальное время ноль.
+    pub fn step(self) -> u8 {
+        if let Self::Running { step } = self { step } else { 0 }
+    }
+}
+
 /// Почему результат калибровки не приняли: причина, измеренное число и предел, который оно нарушило (CAL-15).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rejection {
@@ -428,6 +442,13 @@ pub struct ControlOutput {
     pub flow_mark_3: u32,
 }
 
+/// Состояние линий связи (IND-04).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommStatus {
+    /// Компьютер подключён, а кадр не поместился в очередь: он не принимает данные.
+    pub usb_lost: bool,
+}
+
 /// Что функции узнают из прошлого цикла.
 #[derive(Clone, Copy, Debug)]
 pub struct Previous {
@@ -437,6 +458,7 @@ pub struct Previous {
     pub mode: Mode,
     pub start_check_result: StartCheckResult,
     pub stop_probe_result: StopProbeResult,
+    pub comm_status: CommStatus,
 }
 
 impl Previous {
@@ -449,6 +471,7 @@ impl Previous {
             mode: Mode::Off,
             start_check_result: StartCheckResult::default(),
             stop_probe_result: StopProbeResult::None,
+            comm_status: CommStatus::default(),
         }
     }
 }
@@ -463,6 +486,7 @@ pub fn flow_mark(cycle: u32, function: u32) -> u32 {
 /// Всё, что контроллер отдаёт за один цикл.
 #[derive(Debug)]
 pub struct Outputs {
+    pub cycle: u32,
     pub bridge_command: BridgeCommand,
     pub motor_voltage_request_v: f32,
     pub mode: Mode,
@@ -482,7 +506,8 @@ pub struct Outputs {
 /// Размер сохранённого состояния, байт.
 pub const RETAINED_SIZE: usize = 640;
 
-/// Пять функций архитектуры без индикации и связи. Состояние каждой видит только она сама.
+/// Четыре функции архитектуры. Пятую, индикацию и связь, слой платы вызывает после команды мосту. Состояние каждой видит
+/// только она сама.
 #[derive(Debug)]
 pub struct Controller {
     cycle: u32,
@@ -530,6 +555,7 @@ impl Controller {
             setpoint: &setpoint,
             control: &control,
             reset_count: inputs.reset_count,
+            comm_status: self.previous.comm_status,
         });
         self.previous = Previous {
             reaction_level: verdict.reaction_level,
@@ -538,8 +564,10 @@ impl Controller {
             mode: control.mode,
             start_check_result: control.start_check_result,
             stop_probe_result: verdict.stop_probe_result,
+            comm_status: self.previous.comm_status,
         };
         Outputs {
+            cycle: self.cycle,
             bridge_command: verdict.bridge_command,
             motor_voltage_request_v: control.motor_voltage_request_v,
             mode: control.mode,
@@ -563,6 +591,11 @@ impl Controller {
     /// Вернуть записи этой поездки после сброса в пути (STOR-19).
     pub fn restore_fault_records(&mut self, fault_records: FaultRecords) {
         self.protection.restore_fault_records(fault_records);
+    }
+
+    /// Состояние линий, которое сообщила индикация и связь. Защита учтёт его в следующем цикле (IND-04).
+    pub fn note_comm_status(&mut self, comm_status: CommStatus) {
+        self.previous.comm_status = comm_status;
     }
 
     /// Состояние для памяти, которую сброс не стирает (STRT-05). Последние четыре байта: контрольная сумма.
@@ -601,6 +634,7 @@ impl Controller {
             mode: Mode::Off,
             start_check_result: StartCheckResult::default(),
             stop_probe_result: protection.stop_probe_result(),
+            comm_status: CommStatus::default(),
         };
         (self.measurement, self.setpoint, self.protection) = (measurement, setpoint, protection);
         self.control.remember(control);

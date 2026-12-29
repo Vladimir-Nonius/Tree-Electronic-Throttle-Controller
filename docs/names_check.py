@@ -11,6 +11,8 @@
 7. Каждая функция отдаёт всё, что архитектура записала в её выход, и ничего больше. Из прошлого цикла приходит то, что вычисляют позже.
 8. Каждый сигнал реестра есть в программе.
 9. Имя числа реестра программа не даёт переменной.
+10. Запись прогона: имена граф из реестра, в строке цикла есть каждый вход, знаки кадров как в главе «Индикация и связь».
+    Программа на ноутбуке читает только те графы, которые есть.
 Часть написали, а она осталась среди ожидающих: это тоже ошибка.
 Смысл имени машина не проверяет: одно имя с двумя значениями ищет человек по описаниям реестра.
 """
@@ -127,8 +129,9 @@ if len(usloviya) != 9:
 # 5. числа, которыми никто не пользуется
 ZHDUT_CHISLA = {
     'слой платы': 'ADC_REFERENCE_V SENSOR_DIVIDER PWM_FREQUENCY_HZ CYCLE_BUDGET_MS '
-                  'CYCLE_JITTER_MAX_US CLOCK_TOLERANCE_PCT PROGRAM_CHECK_TIME_S RESET_WINDOW_S WATCHDOG_TIMEOUT_MS',
-    'индикация и связь': 'CAN_PERIOD_MS MORSE_DOT_MS',
+                  'CYCLE_JITTER_MAX_US CLOCK_TOLERANCE_PCT PROGRAM_CHECK_TIME_S RESET_WINDOW_S WATCHDOG_TIMEOUT_MS '
+                  'USB_QUEUE_FRAMES',
+    'обмен по CAN': 'CAN_PERIOD_MS',
 }
 zhdut = {n for s in ZHDUT_CHISLA.values() for n in s.split()}
 fayly = [os.path.relpath(os.path.join(d, f), KOD) for d, _, ff in os.walk(KOD) for f in ff if f.endswith('.rs') and f not in ('model_tests.rs', 'tests.rs') and 'model_tests' not in d]
@@ -178,6 +181,10 @@ for f, imya_f in FAYLY.items():
     beda += [f'{f}: вход {n} есть в архитектуре, программа его не читает' for n in sorted(vhod[f][0] - r - zhdut_f)]
     beda += [f'архитектура: {f} уже читает {n}, снять скобки' for n in sorted(zhdut_f & r)]
 
+# пятая функция получает все входы и решения, поэтому лишнего у неё не бывает
+s = '\n'.join(kod(x) for x in fayly if x.split(os.sep)[0] == 'communication')
+beda += [f'индикация и связь: вход {n} есть в архитектуре, программа его не читает' for n in sorted(vhod['индикация и связь'][0] - chitaet(s))]
+
 # 7. что отдаёт каждая функция: поля её структуры. Поэтому и в программе у переменной один хозяин
 VYHOD = {PLATA: ('mod.rs', 'Inputs'), 'измерение': ('mod.rs', 'Measured'), 'формирование задания': ('mod.rs', 'Setpoint'),
          'управление': ('mod.rs', 'ControlOutput'), 'защита': ('protection.rs', 'Verdict')}
@@ -197,6 +204,8 @@ for f, (fayl, struktura) in VYHOD.items():
     for p, tip in polya(fayl, struktura).items():
         est |= {f'{p}_{c}' for c in chasti} if tip == 'AxisReading' else {p}
     est |= {n for n, z in PRIZNAK.items() if z in est}
+    if f == PLATA:  # часть слой платы отдаёт сразу пятой функции
+        est |= polya('communication/mod.rs', 'Facts').keys() - {'inputs', 'outputs', 'fault_records', 'ignition_number'}
     svoi = {n for n, s in svyazi.items() if s.khozyain == f or f == 'измерение' and cherez_izmerenie(s)}
     nado = {n for n in svoi if f not in svyazi[n].zhdut and set(svyazi[n].berut) - svyazi[n].zhdut - {f}}
     beda += [f'{f}: должно передавать {n}, в {struktura} этого нет' for n in sorted(nado - est)]
@@ -223,6 +232,19 @@ for n, c in signaly:
 
 # 9. имя числа строчными буквами означало бы в программе другую величину
 beda += [f'{n.lower()}: так в реестре называется число, а в программе это переменная' for n, _, _ in konstanty if re.search(r'\b' + n.lower() + r'\b', vse)]
+
+# 10. запись прогона
+kadry = {k: re.findall(r'"([\w.]+)": ', telo) for k, telo in re.findall(r'columns!\((\w+), .*?\{(.*?)\n\}\);', kod('communication/composition.rs'), re.S)}
+if len(kadry) != 5 or len(kadry['CYCLE']) < 30:
+    beda.append('composition.rs: графы не прочитались, проверка сломана')
+beda += [f'composition.rs: графы {g} нет в реестре' for k in kadry.values() for g in k if set(g.split('.')) - imena]
+beda += [f'composition.rs: входа {n} нет в строке цикла, повтор будет неверен' for n in polya('mod.rs', 'Inputs') if n not in kadry['CYCLE'] + ['throttle_profile', 'grip_profile']]
+for f in ('bench.py', 'record.py'):
+    t = open(os.path.join(TUT, '..', 'firmware', 'bench', 'tools', f), encoding='utf-8').read()
+    beda += [f'{f}: графы {g} в кадрах нет' for g in sorted(set(re.findall(r"(?:row|last)\[[\"']([\w.]+)[\"']\]", t)) - set().union(*kadry.values()))]
+v_glave = set(re.findall(r'^\| (?:контроллер|компьютер) \| [^|]* \| `(\w)` \|', doc('communication.ru.md'), re.M))
+v_programme = set(re.findall(r"= b'(\w)'", kod('communication/frame.rs') + kod('communication/bench_commands.rs')))
+beda += [f'знак кадра {z}: есть только в {"главе" if z in v_glave else "программе"}' for z in sorted(v_glave ^ v_programme)]
 
 beda += [f'{f}: {n} нет в {"программе" if f == "реестр" else "архитектуре"}' for f, n in sorted(lishnie)]
 sys.exit('\n'.join(beda) or 0)

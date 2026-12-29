@@ -112,6 +112,7 @@ fn parse_inputs<'a>(fields: &mut SplitWhitespace, throttle_profile: &'a mut Thro
             other => return Err(format!("ignition_on: {other}")),
         },
         human_command: HumanCommand::None,
+        computer_request_pct: None,
         throttle_profile: {
             throttle_profile.sensor_1 = SensorEnds { closed_raw: raw(fields, "t_closed_1")?, open_raw: raw(fields, "t_open_1")? };
             throttle_profile.sensor_2 = SensorEnds { closed_raw: raw(fields, "t_closed_2")?, open_raw: raw(fields, "t_open_2")? };

@@ -259,6 +259,7 @@ fn idle() -> Outputs {
         grip_profile: blank.grip_profile(),
         throttle_profile_status: blank.throttle_profile_status(),
         grip_profile_status: blank.grip_profile_status(),
+        computer_request_pct: None,
         reset_count: 0,
     };
     let outputs = Controller::new(None).step(&inputs);

@@ -12,7 +12,7 @@ impl<'a> Writer<'a> {
         Self { free: bytes.iter_mut() }
     }
 
-    fn bytes(&mut self, values: &[u8]) {
+    pub fn bytes(&mut self, values: &[u8]) {
         for value in values {
             if let Some(slot) = self.free.next() {
                 *slot = *value;

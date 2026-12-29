@@ -192,9 +192,16 @@ impl Storage {
         self.writing.is_none() && self.missing().is_none() && self.unsaved_fault(records, ignition_on).is_none()
     }
 
-    /// Журнал: номер включения зажигания и запись, начиная с последней. Запись, которая не читается, пропускают.
+    /// Одна запись журнала и номер её включения зажигания. Нулевая запись последняя. `None`: записей больше нет, `Some(None)`:
+    /// эта не читается. Читать все за один цикл слишком долго.
+    pub fn saved_fault(&self, memory: &impl Memory, index: usize) -> Option<Option<(u32, FaultRecord)>> {
+        self.contained.faults.newest_first().nth(index).map(|place| self.contained.read_fault(memory, place))
+    }
+
+    /// Весь журнал, начиная с последней записи.
+    #[cfg(test)]
     pub fn saved_faults(&self, memory: &impl Memory) -> impl Iterator<Item = (u32, FaultRecord)> {
-        self.contained.faults.newest_first().filter_map(|place| self.contained.read_fault(memory, place))
+        (0..).map_while(|index| self.saved_fault(memory, index)).flatten()
     }
 
     // ------------------------------------------------------------ запуск процессора

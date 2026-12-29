@@ -330,6 +330,11 @@ impl FaultCodes {
         self.0 & bit(code) != 0
     }
 
+    /// Разряд с номером кода равен единице, если код в наборе.
+    pub fn bits(self) -> u128 {
+        self.0
+    }
+
     /// Все коды по возрастанию.
     pub fn iter(self) -> impl Iterator<Item = u8> {
         (0..128).filter(move |code| self.contains(*code))

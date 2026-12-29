@@ -11,7 +11,7 @@
 import os, re, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-DOKUMENTY = ['overview', 'contract', 'plan', 'architecture', 'glossary', 'variables', 'control', 'regulator', 'calibration', 'storage', 'faults', 'requirements', 'decisions', '../PRAVILA']
+DOKUMENTY = ['overview', 'contract', 'plan', 'architecture', 'glossary', 'variables', 'control', 'regulator', 'calibration', 'storage', 'communication', 'faults', 'requirements', 'decisions', '../PRAVILA']
 SHEMY = ['signal-path-ru.svg', 'architecture-ru.svg', 'control-ru.svg', 'regulator-ru.svg']
 SLOV = 20
 # «закрытие» само по себе: не «плавное…», не «…без обратной связи», не «время закрытия», не пара «для открытия и закрытия», не слово в кавычках
@@ -75,7 +75,7 @@ for d in DOKUMENTY:
             n = len(re.findall(r'[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*', p))
             if n > SLOV:
                 beda.append(f'{d}: {n} слов: {p[:90]}…')
-    if d in ('overview', 'contract', 'architecture', 'control', 'regulator', 'calibration', 'storage', 'faults', 'requirements', 'plan'):
+    if d in ('overview', 'contract', 'architecture', 'control', 'regulator', 'calibration', 'storage', 'communication', 'faults', 'requirements', 'plan'):
         beda += [f'{d}: `{n}` нет в реестре' for n in sorted(set(re.findall(r'`([a-z][a-z0-9]*_[a-z0-9_]+)`', t)) - imena)]
         for c in stroki_tablic(t):
             if len(c) == 3 and re.fullmatch(r'`\w+`', c[1]) and pary.get(c[0]) != c[1].strip('`'):
