@@ -4,7 +4,7 @@ An electronic throttle that follows your hand. [По-русски](README.ru.md)
 
 *Tree: what you hit when it fails. So we test it.*
 
-> **V0.1. Never been on a running engine.** Bench and closed courses only. Not for public roads, not for aviation. At your own risk.
+> **V0.2. Never been on a running engine.** Bench and closed courses only. Not for public roads, not for aviation. At your own risk.
 
 ![Hand and throttle](docs/ruka-en.png)
 
@@ -13,7 +13,7 @@ An electronic throttle that follows your hand. [По-русски](README.ru.md)
 | what | state |
 |---|---|
 | **Bench** | Works. A controller for a few dollars, a toy motor driver, a motorcycle throttle body |
-| **Regulator** | Works on the bench. Checked with recordings and blind, by hand |
+| **Program** | Rewritten from scratch for v0.2, with a motorcycle in mind. On the live bench since 29 December 2026: it measures the throttle, follows the hand and survives a frozen processor |
 | **Board v2** | A drawing. Not built, no firmware for it yet. Folder [board](board) |
 
 It started when the stock ECU of a KTM 640 died. We put in a MegaSquirt. A MegaSquirt wants fuel injection, injection wants a throttle body, and throttle bodies with controlled idle cost like an aircraft wing. Going electronic looked cheaper. Well, almost.
@@ -26,23 +26,27 @@ It started when the stock ECU of a KTM 640 died. We put in a MegaSquirt. A MegaS
 
 **Standing.** It takes about one volt to break the throttle loose, and only 0.8 to keep it rolling. Pushing gently does not work: it breaks loose and jumps past. So it does what a machinist does with a part and a dial indicator: tap, look, tap softer. Once in place it goes quiet and lets friction hold.
 
-**It finds the numbers itself.** After calibration it makes two dozen different moves in 6 seconds and fits inertia, friction and the rest with a single equation. The second dozen checks the first. Nine calibrations in one day on the bench: inertia agrees within 2 %, back-EMF within 0.4 %.
+**It finds the numbers itself, in 40 seconds.** It measures the stops and the spring, travels slowly from end to end, then makes two dozen fast moves and fits inertia, friction and the rest with a single equation. The second dozen checks the first. Three calibrations in a row: inertia agrees within ±3.1 %, back-EMF together with viscous friction within ±1 %.
 
 As for the motor magnets that tug at the throttle at low speed, let us consider cogging a special case of friction.
 
-All the math, in Russian for now: [regulator](docs/regulator.ru.md) and [calibration](docs/calibration.ru.md). Code comments are in Russian too.
+What it is, how it works and what is done, in Russian for now: [overview](docs/overview.ru.md). All the math: [regulator](docs/regulator.ru.md) and [calibration](docs/calibration.ru.md). Code comments are in Russian too.
 
 ## What we measured
 
+The first evening of the new program on the live bench, 29 December 2026.
+
 | what | how much |
 |---|---|
-| hand to throttle | 19 ms. We added 16 of them on purpose, so it does not copy the tremble of the hand |
-| off the hand at rest | under 0.01 % of travel on average, within 0.06 % for 95 % of the time |
-| blind, by hand | new regulator told from the old one, 3 times out of 3 |
+| hand to throttle | 21 to 26 ms. We added most of it on purpose, so it does not copy the tremble of the hand |
+| off the hand while the hand is still | 0.05 % of travel on average, within 0.17 % for 95 % of the time |
+| landing on the closed stop | about 150 % of travel per second, bounce 0.07 %. The spring alone: 1430 and 12.9 % |
+| processor frozen on the move | the throttle sagged by 2.3 %, was back in place 0.6 s later and kept following the hand |
+| 41 minutes of recording, 2.48 million cycles | not one lost. The replay on a PC matches bit for bit |
 
-To be fair: one throttle and one pair of hands. We only compared it with our own previous regulator (66 ms). If the hand outruns the motor, about 1300 % of travel per second, the throttle falls behind. And about one move in four ends a touch short, then the throttle hops the last third of a percent or more. You can see it if you look for it.
+To be fair: one throttle, one pair of hands, one evening. The same evening the hand found the first bug: after a hard slap on the released grip the motor kept the throttle open by 0.17 %. The model never saw it, because nobody had ever slapped its grip. Now we do. If the hand outruns the motor, about 1300 % of travel per second, the throttle falls behind. What has been checked and what has not, in Russian: [bench results](docs/plan.ru.md#итоги-стенда).
 
-Every millisecond, two columns, grip and throttle: [data/gas-2026-12-24.xlsx](data/gas-2026-12-24.xlsx).
+The picture above and the millisecond recording are from 24 December 2026 and the previous program: [data/gas-2026-12-24.xlsx](data/gas-2026-12-24.xlsx). On the same recorded hand the new one is 27 ms behind, the previous one 28.
 
 ## Build the bench
 
@@ -96,32 +100,30 @@ No need to guess the motor wires: if they are the wrong way round, calibration s
 ## Flash it and ride
 
 1. Take the Black Pill off the bench: with the wiring attached the bootloader may refuse to wake up.
-2. Hold BOOT0, press and release NRST, release BOOT0.
-3. `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D firmware/tetc-bench-v0.1.bin`
-4. Put the board back. The throttle will not move until you press the button.
+2. Hold BOOT0, press and release NRST, release BOOT0 half a second later. The computer does not see the board? Warm the processor with a finger and try again: the bootloader guesses the crystal frequency and sometimes guesses wrong.
+3. `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D firmware/tetc-bench-v0.2.bin`. It takes 25 seconds, leave the board alone meanwhile.
+4. Put the board back. **USB first, battery last.** The throttle must stay still. If it moves, disconnect the battery at once: the PB7 wire is broken.
+5. On a Linux computer: `python3 -I firmware/bench/tools/bench.py`. It records every run and talks, in Russian.
+6. Press KEY and type `grip`: that calibrates the grip. Then type `cal`: that calibrates the throttle, about 40 seconds, leave the throttle alone.
+7. Press KEY again, and the grip drives the throttle.
 
-| KEY button | what happens | LED |
-|---|---|---|
-| not pressed yet | nothing, the bench waits | blinks rarely |
-| press | calibration, a bit over a minute. Leave the throttle alone | blinks fast |
-| press again | the grip drives the throttle | blinks steadily |
-| press again | stop | on |
-| hold for 3 seconds | calibrate again | blinks fast |
+| KEY button | what happens |
+|---|---|
+| ignition is off | it turns on. **The throttle opens all the way by itself and snaps shut: it is checking itself** |
+| riding or calibrating | stop |
 
-Calibration lasts until power-off.
+From the computer, Enter is stop, and `help` lists the other commands. Calibration survives power-off.
 
-Build it yourself: get [rustup](https://rustup.rs) and `cargo install flip-link`, then `cd firmware/bench && ./flash.sh -n`. Tests: `cd firmware/core && cargo test --release`. Code map: [firmware](firmware) (in Russian).
+Build it yourself: get [rustup](https://rustup.rs) and `cargo install flip-link`, then `cd firmware/board-f411 && ./flash.sh -n`. All checks: `./proverit.sh`. Code map: [firmware](firmware) (in Russian). The previous program is still here: `firmware/bench` and `firmware/tetc-bench-v0.1.bin`.
 
-Or use any serial terminal: `help`, `cal`, `gas`, `x`. The bench answers in Russian, except for `help`.
-
-**A different throttle?** Sensor voltages and dividers are written into `Nastroyki::STEND`, file `firmware/core/src/kalibrovka/mod.rs`. The spring must close the throttle all the way: if yours rests slightly open, calibration cannot handle it yet. The bench does not measure the battery, it is told: 13.2 V (command `vbat 132`).
+**A different throttle?** Calibration measures it. The spring must close the throttle all the way: if yours rests slightly open, calibration cannot handle it yet. The bench does not measure the battery, it is told: 13.1 V, `BENCH_SUPPLY_V` in `firmware/core/src/safety/limits.rs`.
 
 ## What it cannot do yet
 
 - run on an engine: it has not met the noise, the shaking or the heat
-- remember its calibration after power-off
 - hold idle
 - talk to the ECU over CAN
+- measure the motor current and the battery voltage
 
 All of that is for board v2.
 
