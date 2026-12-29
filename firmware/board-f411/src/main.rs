@@ -23,7 +23,7 @@ use core::cell::RefCell;
 
 use bridge::Bridge;
 use cortex_m::peripheral::SCB;
-use cortex_m_rt::{ExceptionFrame, exception};
+use cortex_m_rt::exception;
 use critical_section::Mutex;
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
@@ -138,7 +138,7 @@ struct ControlCycle {
     key_contact: Input<'static>,
     led: Output<'static>,
     watchdog: IndependentWatchdog<'static, peripherals::IWDG>,
-    /// Сколько длились вычисления прошлого цикла.
+    /// Сколько длились вычисления прошлого цикла. Дольше 2 мс: целых миллисекунд не хватает.
     cycle_time_us: u16,
     cycle_late_count: u16,
 }
@@ -188,14 +188,14 @@ impl ControlCycle {
         // сначала флаг, потом счётчик: период, который кончился между ними, выдаст себя тем, что время пошло назад
         let late = self.bridge.period_is_over();
         let finished_us = self.bridge.time_us();
-        let late = late || finished_us < started_us;
+        let late = late || finished_us <= started_us;
         self.cycle_time_us = (finished_us + if late { CYCLE_US } else { 0 } - started_us) as u16;
         self.cycle_late_count = self.cycle_late_count.wrapping_add(u16::from(late));
     }
 }
 
 /// Собственная ошибка программы (CPU-11): мотор свободен, процессор начинает сначала.
-fn own_error() -> ! {
+extern "C" fn own_error() -> ! {
     cortex_m::interrupt::disable();
     bridge::force_off();
     SCB::sys_reset()
@@ -206,9 +206,11 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     own_error()
 }
 
-#[exception]
-unsafe fn HardFault(_: &ExceptionFrame) -> ! {
-    own_error()
+/// Сюда же попадает переполненный стек. Записать в него уже ничего нельзя, поэтому первым делом его начинают заново.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn HardFault() -> ! {
+    core::arch::naked_asm!("ldr r0, =_stack_start", "msr msp, r0", "b {own_error}", own_error = sym own_error)
 }
 
 /// Прерывание, которого никто не ждал.

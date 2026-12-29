@@ -19,6 +19,51 @@ const USED: usize = PASSES * (BLOCK - SKIPPED);
 /// В сумму входит половина взятых отсчётов. Шестнадцать отсчётов по 12 бит дали бы почти всю шкалу показания, 65 535.
 const SCALE: u16 = 16 / (USED as u16 / 2);
 
+/// Кольцо на два цикла: пока процессор читает один, аппаратура пишет другой. Здесь только счёт мест, сами отсчёты у платы.
+#[derive(Clone, Copy, Debug)]
+pub struct Ring {
+    /// До какого места отсчёты были готовы в прошлый раз. `None`: опрос начали посреди периода, и кольцо ещё не заполнено.
+    ready: Option<usize>,
+}
+
+/// Что нашлось в кольце.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Отсчёты последнего цикла начинаются с этого места.
+    From(usize),
+    /// Опрос только что запустили, полного цикла ещё нет.
+    TooEarly,
+    /// С прошлого раза не пришло ничего: опрос остановился.
+    Nothing,
+}
+
+impl Ring {
+    pub const SIZE: usize = 2 * ALL_SAMPLES;
+
+    /// Опрос начинается вместе с периодом ШИМ, поэтому первый же цикл получит всё.
+    pub const fn started_with_the_period() -> Self {
+        Self { ready: Some(0) }
+    }
+
+    pub const fn started_in_the_middle() -> Self {
+        Self { ready: None }
+    }
+
+    /// `written`: сколько отсчётов этого оборота уже записано. `turned`: с прошлого раза кольцо прошло середину или конец.
+    ///
+    /// Опоздавший цикл забирает больше проходов, и следующему остаётся меньше восьми новых. Это не поломка: хватит и одного,
+    /// остальные берут из прошлых (так опоздание не выглядит обрывом датчика).
+    pub fn take(&mut self, written: usize, turned: bool) -> Found {
+        let ready = written.saturating_sub(written % PASS_SAMPLES) % Self::SIZE; // начатый проход не берём
+        match self.ready.replace(ready) {
+            None => Found::TooEarly,
+            // место то же: либо не пришло ничего, либо цикл опоздал ровно на миллисекунду и кольцо обернулось
+            Some(before) if before == ready && !turned => Found::Nothing,
+            Some(_) => Found::From(ready.saturating_add(Self::SIZE - ALL_SAMPLES) % Self::SIZE),
+        }
+    }
+}
+
 /// Показания четырёх датчиков, каждое 0…65 520. Отсчёты по 12 бит лежат в том порядке, в котором их снимали.
 pub fn readings(samples: &[u16; ALL_SAMPLES]) -> [u16; SENSORS] {
     core::array::from_fn(|sensor| {
@@ -54,6 +99,48 @@ mod tests {
             samples[place(sensor, pass, at)] = value(sensor, pass, at);
         }
         samples
+    }
+
+    /// Аппаратура делает проход каждые 125 мкс. Циклы начинаются в эти моменты, мкс. Ответ: какой проход оказался последним.
+    fn last_passes(cycles_us: &[usize], stopped_us: usize) -> Vec<Option<usize>> {
+        let (mut ring, mut seen) = (Ring::started_with_the_period(), 0);
+        let mut last = |now_us: usize| {
+            let passes = (now_us.min(stopped_us) + 20) / 125; // последний проход периода заканчивается за 19 мкс до его конца
+            let written = passes * PASS_SAMPLES;
+            let turned = written / ALL_SAMPLES > seen / ALL_SAMPLES;
+            seen = written;
+            match ring.take(written % Ring::SIZE, turned) {
+                Found::From(first) => {
+                    assert_eq!((first + ALL_SAMPLES) % Ring::SIZE, written % Ring::SIZE);
+                    Some(passes)
+                }
+                Found::TooEarly | Found::Nothing => None,
+            }
+        };
+        cycles_us.iter().map(|now_us| last(*now_us)).collect()
+    }
+
+    /// Цикл опоздал на 0,3, на 1 и на 2 мс: ни он, ни следующий за ним не принимают это за остановку опроса.
+    #[test]
+    fn late_cycle_is_not_a_lost_sensor() {
+        for late_us in (0..=3000).step_by(50) {
+            let mut starts = vec![1000, 2000, 3000 + late_us];
+            let next = (3000 + late_us) / 1000 + 1;
+            starts.extend((next..next + 4).map(|ms| ms * 1000));
+            let passes = last_passes(&starts, usize::MAX - 20);
+            let expected: Vec<_> = starts.iter().map(|start| Some((start + 20) / 125)).collect();
+            assert_eq!(passes, expected, "{late_us}");
+        }
+    }
+
+    /// Опрос остановился: следующий же полный цикл без новых отсчётов это видит.
+    #[test]
+    fn stopped_hardware_is_noticed() {
+        let starts: Vec<_> = (1..=8).map(|ms| ms * 1000).collect();
+        for stopped_us in [2990, 3000, 3300, 3700] {
+            let passes = last_passes(&starts, stopped_us);
+            assert!(passes[..3].iter().all(Option::is_some) && passes[4..].iter().all(Option::is_none), "{passes:?}");
+        }
     }
 
     /// Каждый датчик получает свои отсчёты, шкала полная.

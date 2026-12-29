@@ -18,7 +18,8 @@ embassy-usb = "0.6"
 embassy-futures = "0.1.2"
 embassy-sync = "0.8.0"
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
-cortex-m-rt = "0.7.5"
+# set-vtor: после загрузки по USB процессор стартует без сброса, и прерывания уходили бы в загрузчик
+cortex-m-rt = { version = "0.7.5", features = ["set-vtor"] }
 critical-section = "1.2"
 tetc-core = { path = "../core" }
 

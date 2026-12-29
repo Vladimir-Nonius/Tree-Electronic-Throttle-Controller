@@ -21,7 +21,7 @@ use embassy_stm32::pac::gpio::vals::{Moder, Pupdr};
 use embassy_stm32::pac::timer::vals::{Mms, Sms, Ts};
 use embassy_stm32::pac::{ADC1, ADC1_COMMON, DMA2, GPIOA, RCC, TIM3};
 use embassy_stm32::{Peri, peripherals};
-use tetc_core::safety::board_layer::samples::{ALL_SAMPLES, BLOCK, PASS_SAMPLES, PASSES, SENSORS, readings};
+use tetc_core::safety::board_layer::samples::{BLOCK, Found, PASS_SAMPLES, PASSES, Ring, SENSORS, readings};
 
 /// Канал АЦП каждого датчика, он же номер вывода порта A.
 const CHANNELS: [u8; SENSORS] = [1, 2, 3, 5];
@@ -32,13 +32,10 @@ const PASS_TICKS: u16 = (96_000 / PASSES) as u16;
 /// Первый запуск АЦП через 2 мкс после начала периода: тогда последний заканчивается за 19 мкс до его конца.
 const FIRST_PASS_TICKS: u16 = 2 * 96;
 
-/// Кольцо на два цикла: пока процессор читает один, DMA пишет другой.
-const RING: usize = 2 * ALL_SAMPLES;
-static SAMPLES: [AtomicU16; RING] = [const { AtomicU16::new(0) }; RING];
+static SAMPLES: [AtomicU16; Ring::SIZE] = [const { AtomicU16::new(0) }; Ring::SIZE];
 
 pub struct Sensors {
-    /// До какого места кольца отсчёты были готовы в прошлом цикле. `None`: опрос только что запустили.
-    ready: Option<usize>,
+    ring: Ring,
 }
 
 impl Sensors {
@@ -74,19 +71,20 @@ impl Sensors {
         TIM3.smcr().write(|w| w.set_ts(Ts::ITR3));
         TIM3.smcr().modify(|w| w.set_sms(Sms::TRIGGER_MODE));
 
-        let mut sensors = Self { ready: None };
+        let mut sensors = Self { ring: Ring::started_in_the_middle() };
         sensors.restart();
-        sensors.ready = Some(0); // опрос начнётся вместе с периодом, поэтому первый же цикл получит полные показания
+        sensors.ring = Ring::started_with_the_period(); // таймеры ещё стоят
         sensors
     }
 
     /// Запустить опрос с чистого листа: так же требует описание процессора, если отсчёт потерян (§11.8.1).
     fn restart(&mut self) {
-        self.ready = None;
-        ADC1.cr2().write(|_| {}); // выключен, запуска от таймера нет
+        self.ring = Ring::started_in_the_middle();
+        // сначала поток, затем АЦП: в таком порядке их велит останавливать §9.3.17
         let stream = DMA2.st(STREAM);
         stream.cr().modify(|w| w.set_en(false));
         while stream.cr().read().en() {} // поток закончит начатую передачу, это доли микросекунды
+        ADC1.cr2().write(|_| {}); // выключен, запуска от таймера нет
         DMA2.ifcr(STREAM / 4).write(|w| {
             w.set_tcif(STREAM % 4, true);
             w.set_htif(STREAM % 4, true);
@@ -96,7 +94,7 @@ impl Sensors {
         });
         stream.par().write_value(ADC1.dr().as_ptr() as u32);
         stream.m0ar().write_value(SAMPLES.as_ptr() as u32);
-        stream.ndtr().write(|w| w.set_ndt(RING as u16));
+        stream.ndtr().write(|w| w.set_ndt(Ring::SIZE as u16));
         stream.cr().write(|w| {
             w.set_chsel(0); // запросы АЦП1
             w.set_dir(Dir::PERIPHERAL_TO_MEMORY);
@@ -134,19 +132,22 @@ impl Sensors {
     /// Показания четырёх датчиков за прошедшую миллисекунду.
     ///
     /// Нет новых отсчётов, значит, прежние повторять нельзя: датчик выглядел бы застывшим. Ответ тогда 0, это обрыв, и опрос
-    /// запускают заново. Он готов через цикл.
+    /// запускают заново. Показания возвращаются через два цикла.
     pub fn take(&mut self) -> [u16; SENSORS] {
-        let written = RING - usize::from(DMA2.st(STREAM).ndtr().read().ndt());
-        let ready = written / PASS_SAMPLES * PASS_SAMPLES % RING; // начатый проход не берём
-        let before = self.ready.replace(ready);
+        let (group, place) = (STREAM / 4, STREAM % 4);
+        let flags = DMA2.isr(group).read();
+        DMA2.ifcr(group).write(|w| {
+            w.set_htif(place, true);
+            w.set_tcif(place, true);
+        });
+        let written = Ring::SIZE - usize::from(DMA2.st(STREAM).ndtr().read().ndt());
+        let found = self.ring.take(written, flags.htif(place) || flags.tcif(place));
         let healthy = DMA2.st(STREAM).cr().read().en() && !ADC1.sr().read().ovr();
-        let fresh = before.map(|before| (ready + RING - before) % RING);
-        match fresh {
-            Some(ALL_SAMPLES..) if healthy => {
-                let first = (ready + RING - ALL_SAMPLES) % RING;
-                readings(&core::array::from_fn(|at| SAMPLES[(first + at) % RING].load(Ordering::Relaxed)))
+        match found {
+            Found::From(first) if healthy => {
+                readings(&core::array::from_fn(|at| SAMPLES[(first + at) % Ring::SIZE].load(Ordering::Relaxed)))
             }
-            None if healthy => [0; SENSORS],
+            Found::TooEarly if healthy => [0; SENSORS],
             _ => {
                 self.restart();
                 [0; SENSORS]
