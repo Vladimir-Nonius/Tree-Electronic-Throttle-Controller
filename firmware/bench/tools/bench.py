@@ -16,8 +16,9 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 from record import Recording, pack, shown
 
-HELP = """команды:
-  Enter        стоп: мост отключён. Дальше заслонка двинется, только когда человек нажмёт KEY
+HELP = """KEY на плате: включить зажигание. На ходу и во время калибровки это «стоп»
+команды:
+  Enter        стоп: мост отключён, зажигание выключено. Дальше заслонка двинется, только когда человек нажмёт KEY
   grip         калибровка ручки газа
   cal          калибровка заслонки, около 40 с, заслонку не трогать
   go A         держать A % хода, пока не придёт другая команда
@@ -256,8 +257,8 @@ class Bench:
         last, self.row = self.row, row
         self.lost += max(0, row['cycle'] - last['cycle'] - 1) if last else 0
         mode = self.recording.word(row, 'mode')
-        if last is None or row['mode'] != last['mode']:
-            self.say(f'режим: {mode}')
+        if last is None or self.mode_words(row) != self.mode_words(last):
+            self.say(f'режим: {self.mode_words(row)}')
         step = row['calibration_status.step']
         if step and (last is None or step != last['calibration_status.step']):
             self.say(f'  шаг {step}: {self.words.steps.get(mode, {}).get(str(step), "")}')
@@ -348,9 +349,15 @@ class Bench:
                 self.say(f'код {code} повторился, всего раз: {repeats}')
             self.repeats = {}
 
+    def mode_words(self, row):
+        """Режим «отключено» бывает и до зажигания, и после калибровки. Человеку нужно знать, нажимать ли KEY."""
+        mode = self.recording.word(row, 'mode')
+        if mode != 'отключено':
+            return mode
+        return f'{mode}, зажигание ' + ('включено' if self.recording.word(row, 'ignition_on') == 'да' else 'выключено: нажмите KEY')
+
     def why_not(self):
-        mode = self.recording.word(self.row, 'mode') if self.row else 'неизвестен'
-        return f'Режим: {mode}. После «стоп» нажмите KEY'
+        return f'Режим: {self.mode_words(self.row) if self.row else "неизвестен"}'
 
     # ---- человек
 
