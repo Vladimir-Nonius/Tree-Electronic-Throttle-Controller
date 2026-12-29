@@ -23,7 +23,7 @@ const HEAD_BYTES: usize = 8;
 const SUM_BYTES: usize = 4;
 const THROTTLE_BYTES: usize = 9 + 4 * (9 + TRAVEL_POINTS + COGGING_POINTS);
 const GRIP_BYTES: usize = 9;
-const CONTENTS_BYTES: usize = 12;
+const CONTENTS_BYTES: usize = 20;
 const FAULT_BYTES: usize = 34;
 
 /// Наибольшая копия: физический паспорт.
@@ -173,18 +173,28 @@ pub(super) struct Contents {
     pub(super) ignition_number: u32,
     pub(super) throttle_number: u32,
     pub(super) grip_number: u32,
+    /// Более новый паспорт, у которого пока цела одна копия. Прочитается: действует он. Не прочитается: действует названный
+    /// выше, и повреждением это не считают, потому что новый могли не дописать.
+    pub(super) throttle_one_copy: u32,
+    pub(super) grip_one_copy: u32,
 }
 
 impl Contents {
     pub(super) fn write(&self, to: &mut Writer) {
-        let Self { ignition_number, throttle_number, grip_number } = *self;
-        for number in [ignition_number, throttle_number, grip_number] {
+        let Self { ignition_number, throttle_number, grip_number, throttle_one_copy, grip_one_copy } = *self;
+        for number in [ignition_number, throttle_number, grip_number, throttle_one_copy, grip_one_copy] {
             to.u32(number);
         }
     }
 
     pub(super) fn read(from: &mut Reader) -> Option<Self> {
-        Some(Self { ignition_number: from.u32()?, throttle_number: from.u32()?, grip_number: from.u32()? })
+        Some(Self {
+            ignition_number: from.u32()?,
+            throttle_number: from.u32()?,
+            grip_number: from.u32()?,
+            throttle_one_copy: from.u32()?,
+            grip_one_copy: from.u32()?,
+        })
     }
 
     /// Оглавление от другого `profile_version`: номер включения верен, а паспортов для этой программы в нём нет.

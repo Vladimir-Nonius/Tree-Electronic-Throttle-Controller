@@ -67,6 +67,8 @@ pub(super) struct FaultPlace {
     pub(super) ignition_number: u32,
     pub(super) code: u8,
     pub(super) repeats: u16,
+    /// Целы обе копии. Одна могла не дописаться, тогда запись ещё не сохранена.
+    pub(super) whole: bool,
     found: Found,
     /// Та же неисправность с меньшим числом повторов. Новая запись могла не дописаться и сейчас прочитаться, а потом нет.
     before: Option<Found>,
@@ -103,7 +105,7 @@ impl FaultPlaces {
             .take_while(|place| place.ignition_number >= new.ignition_number)
             .find(|place| (place.ignition_number, place.code) == (new.ignition_number, new.code));
         match known {
-            Some(place) if place.found.start == new.found.start => {} // вторая копия той же записи
+            Some(place) if place.found.start == new.found.start => place.whole = true, // вторая копия той же записи
             Some(place) => *place = FaultPlace { before: Some(place.found), ..new },
             None => {
                 if let Some(oldest) = self.places.get_mut(self.next) {
@@ -241,9 +243,9 @@ impl Contained {
         let place = Place::of(record, piece, inverted);
         let named = self.contents.as_ref().map_or(Contents::default(), |contents| contents.value);
         match record.kind {
-            Kind::Throttle if !self.is_accepted(place.number, named.throttle_number) => {}
+            Kind::Throttle if !self.is_accepted(place.number, [named.throttle_number, named.throttle_one_copy]) => {}
             Kind::Throttle => remember(&mut self.throttle, record.data(layout::read_throttle), place),
-            Kind::Grip if !self.is_accepted(place.number, named.grip_number) => {}
+            Kind::Grip if !self.is_accepted(place.number, [named.grip_number, named.grip_one_copy]) => {}
             Kind::Grip => remember(&mut self.grip, record.data(layout::read_grip), place),
             Kind::Baseline => remember(&mut self.baseline, record.data(layout::read_throttle), place),
             Kind::Contents => remember(&mut self.contents, record.data(Contents::read), place),
@@ -251,7 +253,7 @@ impl Contained {
                 if let Some((ignition_number, FaultRecord { code, repeats, .. })) = record.data(layout::read_fault) {
                     self.ignition_number = self.ignition_number.max(ignition_number);
                     let found = Found { number: place.number, start: place.start };
-                    self.faults.keep(FaultPlace { ignition_number, code, repeats, found, before: None });
+                    self.faults.keep(FaultPlace { ignition_number, code, repeats, whole: false, found, before: None });
                 }
             }
         }
@@ -259,8 +261,8 @@ impl Contained {
 
     /// Действует паспорт, который назвало оглавление, или записанный после него. Остальные оглавление уже отвергло: они от
     /// прежней калибровки или недописаны и прочитались только теперь (STOR-22).
-    fn is_accepted(&self, number: u32, named_number: u32) -> bool {
-        number == named_number || number > self.contents_number()
+    fn is_accepted(&self, number: u32, named_numbers: [u32; 2]) -> bool {
+        named_numbers.contains(&number) || number > self.contents_number()
     }
 
     /// Прочитать запись о неисправности целиком. Первая копия не цела: берём вторую, она лежит следом. Не цела и она: берём
@@ -345,7 +347,7 @@ fn remember<T>(slot: &mut Option<Stored<T>>, value: Option<T>, place: Place) {
     }
 }
 
-/// Перебрать по порядку копии нужных видов. Копия не цела: отдаём только её начало. Ответ: сколько кусков занято.
+/// Перебрать по порядку копии нужных видов. Копия не цела: отдаём только её начало. Ответ: с какого куска можно писать.
 ///
 /// Каждая копия находится сама по себе, по своему началу. Поэтому испорченный кусок не прячет то, что лежит за ним.
 fn scan(
@@ -380,7 +382,9 @@ fn scan(
         piece = piece.saturating_add(length);
         used = piece;
     }
-    used.min(AREA_PIECES)
+    // После запуска первый чистый кусок не занимают (STOR-23). На нём могло пропасть питание: он недописан и только выглядит
+    // чистым. Запись, которая легла бы на него, завтра могла бы не прочитаться.
+    used.saturating_add(1).min(AREA_PIECES)
 }
 
 /// Лежит ли за этой копией вторая. Лежит, значит, первую дописали до конца, и её можно пропустить, не проверяя. От

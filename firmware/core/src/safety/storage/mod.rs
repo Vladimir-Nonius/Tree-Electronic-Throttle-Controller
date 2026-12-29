@@ -192,9 +192,9 @@ impl Storage {
         self.writing.is_none() && self.missing().is_none() && self.unsaved_fault(records, ignition_on).is_none()
     }
 
-    /// Запись о неисправности по порядку записи, ноль: последняя. Рядом номер включения зажигания.
-    pub fn saved_fault(&self, memory: &impl Memory, index: usize) -> Option<(u32, FaultRecord)> {
-        self.contained.read_fault(memory, self.contained.faults.newest_first().nth(index)?)
+    /// Журнал: номер включения зажигания и запись, начиная с последней. Запись, которая не читается, пропускают.
+    pub fn saved_faults(&self, memory: &impl Memory) -> impl Iterator<Item = (u32, FaultRecord)> {
+        self.contained.faults.newest_first().filter_map(|place| self.contained.read_fault(memory, place))
     }
 
     // ------------------------------------------------------------ запуск процессора
@@ -289,21 +289,29 @@ impl Storage {
             let Some(record) = record else { continue };
             let same = |place: &&FaultPlace| (place.ignition_number, place.code) == (self.ignition_number, record.code);
             *kept = record.repeats;
-            *saved = self.contained.faults.newest_first().find(same).map_or(0, |place| place.repeats);
+            let place = self.contained.faults.newest_first().find(same).filter(|place| place.whole);
+            *saved = place.map_or(0, |place| place.repeats);
         }
         records
     }
 
     // ------------------------------------------------------------ в работе
 
-    /// Событие «включение зажигания»: новая поездка, новый паспорт начинает действовать. Вызывают до измерения.
+    /// Событие «включение зажигания»: новая поездка, новый паспорт начинает действовать. Вызывают до измерения. Паспорт
+    /// действует, даже если его ещё не записали или не хватило места: калибровку приняли, а прежний мог быть от другой заслонки.
     pub fn begin_ride(&mut self) {
         self.ignition_number = self.ignition_number.saturating_add(1);
         (self.saved_repeats, self.kept_repeats) = ([0; FAULT_COUNT], [0; FAULT_COUNT]);
-        if core::mem::take(&mut self.throttle_waits_for_start) {
+        let throttle_is_saved = core::mem::take(&mut self.throttle_waits_for_start);
+        if let Some(profile) = self.new_throttle {
+            self.throttle = InUse { profile, status: ProfileStatus::Ok };
+        } else if throttle_is_saved {
             self.throttle = throttle_in_use(&self.contained);
         }
-        if core::mem::take(&mut self.grip_waits_for_start) {
+        let grip_is_saved = core::mem::take(&mut self.grip_waits_for_start);
+        if self.new_grip.is_some() {
+            self.grip = InUse { profile: self.new_grip, status: ProfileStatus::Ok };
+        } else if grip_is_saved {
             self.grip = grip_in_use(&self.contained);
         }
     }
@@ -440,17 +448,14 @@ impl Storage {
 
     // ------------------------------------------------------------ общие вопросы
 
-    /// Каким должно быть оглавление этой области. Паспорт называют, только когда целы обе его копии: недописанный мог бы
-    /// завтра не прочитаться, и его приняли бы за повреждённый. Потерянный паспорт остаётся названным.
+    /// Каким должно быть оглавление этой области. Потерянный паспорт остаётся названным: так видно, что он потерян.
     fn contents_for(&self, contained: &Contained) -> Contents {
         let named = named(&self.contained);
-        let throttle_number = contained.throttle.as_ref().filter(|stored| stored.whole()).map_or(0, |stored| stored.number);
-        let grip_number = contained.grip.as_ref().filter(|stored| stored.whole()).map_or(0, |stored| stored.number);
-        Contents {
-            ignition_number: self.ignition_number,
-            throttle_number: throttle_number.max(named.throttle_number),
-            grip_number: grip_number.max(named.grip_number),
-        }
+        let throttle = contained.throttle.as_ref().map(|stored| (stored.number, stored.whole()));
+        let grip = contained.grip.as_ref().map(|stored| (stored.number, stored.whole()));
+        let (throttle_number, throttle_one_copy) = numbers_to_name(throttle, named.throttle_number);
+        let (grip_number, grip_one_copy) = numbers_to_name(grip, named.grip_number);
+        Contents { ignition_number: self.ignition_number, throttle_number, grip_number, throttle_one_copy, grip_one_copy }
     }
 
     /// Сколько кусков займёт всё, чего не хватает: каждый вид записи не больше одного раза и ещё одно оглавление.
@@ -462,6 +467,16 @@ impl Storage {
             (true, Kind::Contents),
         ];
         kinds.into_iter().filter(|(missing, _)| *missing).fold(0, |sum, (_, kind)| sum.saturating_add(kind.pieces()))
+    }
+}
+
+/// Какие паспорта одного вида назовёт оглавление (STOR-20): тот, у которого целы обе копии, и более новый, у которого пока
+/// цела одна. Действующий паспорт оглавление не отвергает никогда.
+fn numbers_to_name(acting: Option<(u32, bool)>, named_number: u32) -> (u32, u32) {
+    match acting {
+        Some((number, true)) => (number, 0),
+        Some((number, false)) if number != named_number => (named_number, number),
+        Some((_, false)) | None => (named_number, 0),
     }
 }
 

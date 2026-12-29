@@ -101,7 +101,7 @@ impl Board {
     }
 
     fn log(&self) -> Vec<(u32, u8, u8, u16)> {
-        let faults = (0..).map_while(|index| self.storage.saved_fault(&self.chip, index));
+        let faults = self.storage.saved_faults(&self.chip);
         faults.map(|(ignition, record)| (ignition, record.code, record.detail, record.repeats)).collect()
     }
 }
@@ -114,8 +114,8 @@ fn calibrated() -> Chip {
     board.run(600);
     assert_eq!((board.bike.last.mode, board.bike.codes()), (Mode::Off, vec![51]));
     // паспорт, оглавление и исходный паспорт: по куску за цикл. В цикле «принята» режим ещё не «отключено»
-    assert_eq!(board.calibrate(HumanCommand::CalibrateThrottle), 72 + 6 + 72);
-    assert_eq!(board.calibrate(HumanCommand::CalibrateGrip), 6 + 6);
+    assert_eq!(board.calibrate(HumanCommand::CalibrateThrottle), 72 + 8 + 72);
+    assert_eq!(board.calibrate(HumanCommand::CalibrateGrip), 6 + 8);
     assert_eq!(board.log(), [(1, 51, 3, 1)]);
     board.chip
 }

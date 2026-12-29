@@ -326,10 +326,7 @@ impl Unit {
     }
 
     fn log(&self, chip: &Chip) -> Vec<(u32, u8, u16)> {
-        (0..FAULT_LOG_SIZE)
-            .map_while(|index| self.storage.saved_fault(chip, index))
-            .map(|(ignition_number, record)| (ignition_number, record.code, record.repeats))
-            .collect()
+        self.storage.saved_faults(chip).map(|(ignition_number, record)| (ignition_number, record.code, record.repeats)).collect()
     }
 }
 
@@ -365,12 +362,13 @@ fn data_survives_unchanged() {
     }
     check(Kind::Throttle, LIVE_PROFILE, layout::write_throttle, layout::read_throttle);
     check(Kind::Grip, grip(5), layout::write_grip, layout::read_grip);
-    let contents = Contents { ignition_number: 70_000, throttle_number: 2, grip_number: 3 };
+    let contents =
+        Contents { ignition_number: 70_000, throttle_number: 2, grip_number: 3, throttle_one_copy: 4, grip_one_copy: 5 };
     check(Kind::Contents, contents, |to, contents| contents.write(to), Contents::read);
     let record = (9, fault(9, 31, 700));
     check(Kind::Fault, record, |to, (ignition, record)| layout::write_fault(to, *ignition, record), layout::read_fault);
     let sizes = [Kind::Throttle, Kind::Grip, Kind::Contents, Kind::Fault].map(|kind| kind.pieces() * PIECE_BYTES);
-    assert_eq!((sizes, RIDE_ROOM * PIECE_BYTES, PROFILES_ROOM * PIECE_BYTES), ([576, 48, 48, 96], 5664, 1440));
+    assert_eq!((sizes, RIDE_ROOM * PIECE_BYTES, PROFILES_ROOM * PIECE_BYTES), ([576, 48, 64, 96], 5744, 1520));
 }
 
 /// Байты паспорта номер 1. Изменились: у паспорта другой состав, `PROFILE_VERSION` нужно увеличить, а здесь записать
@@ -393,13 +391,13 @@ fn calibration_survives_power_off() {
     let missing = (None, ProfileStatus::Missing);
     let throttle_now = |unit: &Unit| (unit.throttle_id(), unit.storage.throttle_profile_status());
     let grip_now = |unit: &Unit| (unit.grip_id(), unit.storage.grip_profile_status());
-    assert_eq!((throttle_now(&unit), throttle_now(&unit), unit.save(&mut chip)), (missing, missing, Some(6)));
+    assert_eq!((throttle_now(&unit), throttle_now(&unit), unit.save(&mut chip)), (missing, missing, Some(8)));
     unit.outputs.new_throttle_profile = Some(throttle(1));
-    assert_eq!(unit.save(&mut chip), Some(72 + 6 + 72));
+    assert_eq!(unit.save(&mut chip), Some(72 + 8 + 72));
     unit.outputs.new_throttle_profile = Some(throttle(2));
-    assert_eq!(unit.save(&mut chip), Some(72 + 6));
+    assert_eq!(unit.save(&mut chip), Some(72 + 8));
     unit.outputs.new_grip_profile = Some(grip(1));
-    assert_eq!(unit.save(&mut chip), Some(6 + 6));
+    assert_eq!(unit.save(&mut chip), Some(6 + 8));
     assert_eq!((throttle_now(&unit), unit.grip_id()), (missing, None));
     unit.storage.begin_ride();
     let good = ((Some(2), ProfileStatus::Ok), (Some(1), ProfileStatus::Ok));
@@ -431,7 +429,7 @@ fn writes_one_piece_per_cycle_and_only_while_off() {
         unit.tick(&mut chip);
         assert_eq!(chip.writes, before + 1);
     }
-    assert_eq!(chip.writes - written, 6 + 72 + 6 + 12);
+    assert_eq!(chip.writes - written, 8 + 72 + 8 + 12);
 }
 
 /// Калибровку повторили, пока прежний паспорт ещё пишут. Сохранён последний.
@@ -492,7 +490,7 @@ fn log_keeps_the_newest_records() {
         for code in [11, 31, 46] {
             unit.records.restore(fault(ride, code, 1));
         }
-        assert_eq!(unit.save(&mut chip), Some(6 + 3 * 12));
+        assert_eq!(unit.save(&mut chip), Some(8 + 3 * 12));
         unit.records.restore(fault(ride, 31, 500));
         assert!(unit.saved(), "пока зажигание включено, повторы не переписывают");
         unit.ignition_on = false;
@@ -501,11 +499,11 @@ fn log_keeps_the_newest_records() {
         expected.truncate(FAULT_LOG_SIZE);
         assert_eq!(unit.log(&chip), expected);
         assert_eq!(Unit::reset(&chip).log(&chip), expected);
-        assert_eq!(unit.storage.saved_fault(&chip, 1), Some((ride, fault(ride, 31, 500))));
+        assert_eq!(unit.storage.saved_faults(&chip).nth(1), Some((ride, fault(ride, 31, 500))));
     }
-    // новую память стирают один раз. Дальше поездка занимает 54 куска. До первого переноса помещается 59 поездок, затем журнал
-    // полон, действующее занимает 924 куска, и переносят каждые 46 поездок
-    assert_eq!(chip.erases, 1 + 1 + (200 - 59) / 46);
+    // новую память стирают один раз. Дальше поездка занимает 57 кусков вместе с пропущенным. До первого переноса помещается
+    // 56 поездок, затем журнал полон, действующее занимает 926 кусков, и переносят каждые 43 поездки
+    assert_eq!(chip.erases, 1 + 1 + (200 - 56) / 43);
 }
 
 /// STOR-18. Процессор не перезапускали много поездок подряд. Место для журнала кончилось, а калибровка всё равно сохранена.
@@ -686,12 +684,12 @@ fn flickering_contents_do_not_lose_the_memory() {
     let whole = {
         let mut whole = chip.copy_with_cut(None, 1);
         Unit::power_on(&mut whole);
-        whole.pieces[0][everything + 2]
+        whole.pieces[0][everything + 3]
     };
     Unit::power_on(&mut chip);
     assert!(chip.power_lost);
-    chip.shaky = HashMap::from([((0, everything + 2), Some(whole))]);
-    chip.pieces[0][everything + 2] = [0; PIECE_BYTES];
+    chip.shaky = HashMap::from([((0, everything + 3), Some(whole))]);
+    chip.pieces[0][everything + 3] = [0; PIECE_BYTES];
     let mut chosen = HashSet::new();
     for seed in 0..500 {
         let mut chip = chip.copy_with_cut(None, seed);
@@ -892,7 +890,7 @@ fn contents_are_read_only_once() {
     let contained = Storage::read(&chip).contained;
     let (before, next) = (contained.contents_number(), contained.last_number() + 1);
     let mut unit = Unit::key_on(&mut chip);
-    chip.power_on(Some(4)); // дописана только первая копия оглавления
+    chip.power_on(Some(5)); // дописана только первая копия оглавления
     assert_eq!(unit.save(&mut chip), None);
     chip.shaky.clear();
     let place = *chip.last_record(1, Kind::Contents)[0].last().unwrap();
@@ -903,6 +901,99 @@ fn contents_are_read_only_once() {
     // при следующем запуске оно читается сразу
     let storage = Storage::read(&chip);
     assert_eq!((storage.contained.contents_number(), storage.ignition_number()), (next, 2));
+}
+
+/// STOR-23. Нашёл испытатель, находка 6. Питание пропало, кусок недописан, но выглядит чистым. После любого запуска первый
+/// чистый кусок остаётся чистым, новые записи начинаются за ним.
+#[test]
+fn first_blank_piece_after_a_start_is_skipped() {
+    for after_reset in [false, true] {
+        let mut chip = calibrated_chip();
+        let doubtful = chip.pieces[1].iter().rposition(|piece| *piece != BLANK).unwrap() + 1;
+        let mut unit = if after_reset { Unit::reset(&chip) } else { Unit::power_on(&mut chip) };
+        for id in [2, 3] {
+            unit.outputs.new_throttle_profile = Some(throttle(id));
+            unit.save(&mut chip);
+        }
+        let pieces = &chip.pieces[1][doubtful..doubtful + 1 + 2 * (72 + 8)];
+        assert_eq!(pieces.iter().position(|piece| *piece != BLANK), Some(1));
+        assert!(pieces[1..].iter().all(|piece| *piece != BLANK), "дальше пропусков нет");
+        assert_eq!(Unit::reset(&chip).throttle_id(), Some(3));
+    }
+}
+
+/// Нашёл испытатель, находка 5. Место кончилось, калибровку приняли, но не сохранили, и человек это видит. Со следующего
+/// включения зажигания она всё равно действует. После выключения питания действует последняя сохранённая.
+#[test]
+fn accepted_profile_acts_even_when_it_is_not_saved() {
+    let mut chip = calibrated_chip();
+    let mut unit = Unit::key_on(&mut chip);
+    while unit.storage.contained.free() >= Kind::Throttle.pieces() + SPARE_ROOM {
+        unit.storage.begin_ride();
+        unit.save(&mut chip);
+    }
+    (unit.outputs.new_throttle_profile, unit.outputs.new_grip_profile) = (Some(throttle(2)), Some(grip(2)));
+    for _ in 0..300 {
+        unit.tick(&mut chip);
+    }
+    assert_eq!((unit.throttle_id(), unit.grip_id(), unit.saved()), (Some(1), Some(1), false));
+    unit.storage.begin_ride();
+    assert_eq!((unit.throttle_id(), unit.grip_id()), (Some(2), Some(2)));
+    assert_eq!(unit.storage.throttle_profile_status(), ProfileStatus::Ok);
+    let unit = Unit::key_on(&mut chip);
+    assert_eq!((unit.throttle_id(), unit.grip_id()), (Some(1), Some(1)));
+}
+
+/// STOR-20. Нашёл испытатель, находка 8. Калибровку оборвали посреди второй копии, процессор сбросился в пути, и новый паспорт
+/// действует с кодом 52. Зажигание включили раньше, чем копию восстановили, и питание снова пропало, в любую минуту.
+/// Оглавление с новым номером включения этот паспорт не отвергает. Первая это калибровка или вторая, значения не имеет.
+#[test]
+fn acting_profile_is_never_rejected() {
+    for first_calibration in [true, false] {
+        for cut_at in 1..=100 {
+            let mut chip = if first_calibration { Chip::new() } else { calibrated_chip() };
+            let mut unit = Unit::key_on(&mut chip);
+            unit.save(&mut chip);
+            (unit.outputs.new_throttle_profile, unit.outputs.new_grip_profile) = (Some(throttle(2)), None);
+            chip.power_on(Some(36 + 10));
+            assert_eq!(unit.save(&mut chip), None);
+            chip.shaky.clear();
+            chip.power_on(Some(cut_at));
+            let mut unit = Unit::reset(&chip);
+            let damaged = (Some(2), ProfileStatus::OneCopyDamaged);
+            assert_eq!((unit.throttle_id(), unit.storage.throttle_profile_status()), damaged);
+            unit.storage.begin_ride();
+            unit.save(&mut chip);
+            chip.shaky.clear();
+            assert_eq!(Unit::reset(&chip).throttle_id(), Some(2), "{first_calibration} {cut_at}");
+        }
+    }
+}
+
+/// STOR-19. Записи о неисправности целой досталась одна копия, и процессор сбросился в пути. Поездка та же, но сохранённой
+/// эта запись не считается: её пишут заново.
+#[test]
+fn fault_with_one_copy_is_saved_again_after_a_reset() {
+    let mut chip = calibrated_chip();
+    let mut unit = Unit::key_on(&mut chip);
+    unit.save(&mut chip);
+    unit.records.restore(fault(2, 31, 1));
+    let (row, bytes) = unit.storage.record_to_keep(&unit.records).unwrap();
+    let mut kept = [[0; KEPT_BYTES]; FAULT_COUNT];
+    kept[row] = bytes;
+    chip.power_on(Some(6 + 2));
+    assert_eq!(unit.save(&mut chip), None);
+    chip.shaky.clear();
+    chip.power_on(None);
+    let mut unit = Unit::reset(&chip);
+    unit.records = unit.storage.recover_records(&kept);
+    assert_eq!((unit.log(&chip), unit.saved()), (vec![(2, 31, 1)], false));
+    assert_eq!(unit.save(&mut chip), Some(12));
+    // первая, недоделанная, больше не читается, а неисправность из журнала не пропала
+    let heads = chip.heads();
+    let (first, ..) = heads.iter().find(|head| head.1 == Kind::Fault).unwrap();
+    chip.pieces[first.0][first.1 + 5] = [0; PIECE_BYTES];
+    assert_eq!(Unit::reset(&chip).log(&chip), [(2, 31, 1)]);
 }
 
 /// Нашёл испытатель, находка 2. Две записи получили один номер. Копии складывают по месту, а не по номеру, и действует та
@@ -1044,9 +1135,9 @@ fn fault_is_read_from_the_second_copy() {
     unit.save(&mut chip);
     let [first_copy, second_copy] = chip.last_record(1, Kind::Fault);
     chip.damage(first_copy[2], 0);
-    assert_eq!(unit.storage.saved_fault(&chip, 0), Some((2, fault(2, 31, 1))));
+    assert_eq!(unit.storage.saved_faults(&chip).next(), Some((2, fault(2, 31, 1))));
     chip.damage(second_copy[2], 0);
-    assert_eq!(unit.storage.saved_fault(&chip, 0), None);
+    assert_eq!(unit.storage.saved_faults(&chip).next(), None);
 }
 
 /// STOR-17. Каждый пятидесятый кусок не записывается. Всё сохранено, хотя и не с первого раза.
@@ -1153,9 +1244,7 @@ impl Known {
         }
         assert!(storage.ignition_number() >= self.ignition_saved);
         let mut found = BTreeMap::new();
-        for index in 0..FAULT_LOG_SIZE {
-            // недописанный кусок читается через раз, поэтому и запись, которую ещё не назвали сохранённой, может пропасть
-            let Some((ignition_number, record)) = storage.saved_fault(chip, index) else { continue };
+        for (ignition_number, record) in storage.saved_faults(chip) {
             assert_eq!(record, fault(ignition_number, record.code, record.repeats));
             found.insert((ignition_number, record.code), record.repeats);
         }
